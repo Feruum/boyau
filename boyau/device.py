@@ -6,6 +6,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 
 import numpy as np
 
@@ -89,6 +90,7 @@ def receive(sock, shape):
 
 class GPU:
     def __init__(self, path, size):
+        start = time.monotonic()
         self.sock, peer = socket.socketpair()
         self.sock.settimeout(180)
         self.size = size
@@ -108,6 +110,14 @@ class GPU:
                 stderr=subprocess.DEVNULL,
             )
 
+        try:
+            with self.sock.makefile("rb") as header:
+                self.start, self.load = map(float, header.readline().split())
+            self.start -= start
+        except (OSError, ValueError) as exc:
+            self.close()
+            raise RuntimeError("CUDA session failed") from exc
+
     def run(self, tensor):
         self.sock.sendall(np.ascontiguousarray(tensor))
         return receive(self.sock, (self.size, self.size))
@@ -124,7 +134,9 @@ if __name__ == "__main__":
     die_with_parent(int(parent))
     size = int(size)
     with socket.socket(fileno=int(fd)) as sock:
+        start = time.monotonic()
         s = session(path, True)
+        sock.sendall(f"{start} {time.monotonic() - start}\n".encode())
         while True:
             try:
                 t = receive(sock, (1, 3, size, size))

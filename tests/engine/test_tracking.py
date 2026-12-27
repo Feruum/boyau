@@ -294,3 +294,106 @@ def test_click_keeps_a_half_seen_paw_and_clears_a_patch():
     patch = body()
     patch[70:90, 140:160] = 190
     assert follow.compose(patch, patch, [(150, 80, False)])[80, 150] < 100
+
+
+def test_feature_cache_only_shares_identical_inputs():
+    class Tensor:
+        def untyped_storage(self):
+            return self
+
+        def nbytes(self):
+            return 1
+
+    class Predictor:
+        def _get_image_feature(self, state, i, batch_size):
+            if i not in state["cached_features"]:
+                out = {"backbone_fpn": [Tensor()], "vision_pos_enc": [Tensor()]}
+                state["cached_features"] = {i: (Tensor(), out)}
+            return state["cached_features"][i][1]["backbone_fpn"][0]
+
+    cache = tracker.Features(Predictor(), 5)
+
+    def get(path, x):
+        frames = tracker.Frames([path], [[x, 0, x + 20, 20]], 32, None)
+        return cache({"images": frames, "cached_features": {}}, 0, 1)
+
+    first = get("a", 0)
+    assert get("a", 0) is first
+    assert get("a", 1) is not first
+    assert get("b", 0) is not first
+    assert get("b", 0) is not get("b", 0)
+    assert get("a", 0) is first
+    assert cache.remaining == 0 and cache.hits == 2
+
+
+def test_worker_reuse_crash_and_model_switch(monkeypatch):
+    code = """
+import json, sys
+for line in sys.stdin:
+    if json.loads(line).get("crash"):
+        sys.exit(1)
+    print("1 1")
+    print('done {"counts":{"passes":1},"passes":0.25}', flush=True)
+"""
+    real = tracker.subprocess.Popen
+    children = []
+
+    def launch(args, **kw):
+        assert all(p.poll() is not None for p in children)
+        children.append(real([sys.executable, "-c", code], **kw))
+        return children[-1]
+
+    monkeypatch.setattr(tracker.subprocess, "Popen", launch)
+    counts, timing, seen = {}, {}, []
+
+    def run(model, crash=False):
+        return tracker.track(
+            {"model": model, "crash": crash}, lambda: False, lambda i, n: seen.append(i)
+        )
+
+    with tracker.session(timing, counts):
+        assert run("a") and run("a") and len(children) == 1
+        assert not run("a", True)
+        assert run("a") and run("b")
+    assert len(children) == 3 and children[-1].poll() is not None
+    assert counts == {"passes": 4} and timing == {"final_track_passes": 1}
+    assert seen == [1] * 4
+
+
+def test_retry_progress_and_cut_cache(tmp_path, video, fake_tracker, monkeypatch):  # noqa: F811
+    seen = []
+    e = Engine(
+        tmp_path / "job",
+        Settings(fps=10, end=0.8, mode="range", quality="final"),
+        progress=lambda stage, i, n: seen.append(i) if stage == "final" else None,
+    )
+    e.draft(video)
+    monkeypatch.setattr(follow, "clipped", lambda *args: True)
+    state = e.finish([1, 2])
+    assert len(fake_tracker) == 4
+    assert seen == sorted(seen) and seen[-1] == 4 * e.n
+    assert state["final_counts"]["first"] == 2 * e.n
+    assert state["timing"]["final_cut"] > 0 and state["timing"]["final_track"] > 0
+    e.set_points([{"subject": 1, "frame": 0, "x": 0.1, "y": 0.5, "positive": True}])
+    state = e.finish([1, 2])
+    assert len(fake_tracker) == 6
+    assert "first" not in state["final_counts"]
+
+
+def test_cancel_during_warm_request(monkeypatch):
+    code = """
+import sys, time
+sys.stdin.readline()
+print('done {"counts":{}}', flush=True)
+sys.stdin.readline()
+time.sleep(60)
+"""
+    real = tracker.subprocess.Popen
+    monkeypatch.setattr(
+        tracker.subprocess, "Popen", lambda args, **kw: real([sys.executable, "-c", code], **kw)
+    )
+    with tracker.session({}, {}) as worker:
+        assert tracker.track({}, lambda: False, lambda *a: None)
+        proc = worker.proc
+        assert not tracker.track({}, lambda: True, lambda *a: None)
+        assert proc.poll() is not None

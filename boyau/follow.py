@@ -295,6 +295,7 @@ class Motion:
 
     def __init__(self, shape):
         self.scale = min(1, 640 / max(shape))
+        self.maps = []
         self.flow = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
 
     def small(self, image):
@@ -304,14 +305,16 @@ class Motion:
 
     def move(self, gray, other_gray, mask):
         """Return mask and picture of the other frame moved onto this one."""
+        for target, source, x, y, picture in self.maps:
+            if target is gray and source is other_gray:
+                return cv2.remap(mask, x, y, cv2.INTER_LINEAR), picture
         flow = self.flow.calc(self.small(gray), self.small(other_gray), None)
         flow = cv2.resize(flow, gray.shape[::-1]) / self.scale
         yy, xx = np.indices(gray.shape, np.float32)
         x, y = xx + flow[:, :, 0], yy + flow[:, :, 1]
-        return (
-            cv2.remap(mask, x, y, cv2.INTER_LINEAR),
-            cv2.remap(other_gray, x, y, cv2.INTER_LINEAR),
-        )
+        picture = cv2.remap(other_gray, x, y, cv2.INTER_LINEAR)
+        self.maps = [*self.maps[-1:], (gray, other_gray, x, y, picture)]
+        return cv2.remap(mask, x, y, cv2.INTER_LINEAR), picture
 
 
 def regions(mask, minimum, radius=2):

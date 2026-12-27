@@ -8,7 +8,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from functools import wraps
+from functools import partial, wraps
 from io import BytesIO
 from itertools import islice
 from pathlib import Path
@@ -387,43 +387,99 @@ class Engine:
                 other = m if other is None else cv2.max(m, other)
         return other
 
+    def cut_inputs(self, sid, i, sig):
+        start = time.monotonic()
+        path = self.path("masks/base", i, sid)
+        stamp = path.with_suffix(".json")
+        cached = load(stamp, {})
+        if cached.get("key") == sig and path.exists():
+            inputs = None
+        else:
+            seed = self.mask("draft", i, sid)
+            image = other = None
+            if self.cfg.quality == "final":
+                if not seed.any():
+                    for k in (i - 1, i + 1):
+                        if 0 <= k < self.n:
+                            seed = self.mask("draft", k, sid)
+                            if seed.any():
+                                break
+                image = self.image(i)
+                other = self.other(i, sid)
+            inputs = seed, image, other
+        return path, stamp, cached, inputs, time.monotonic() - start
+
     def finalize(self, ids, sig, total):
+        start = time.monotonic()
+        timing = self.data.setdefault("timing", {})
+        for k in list(timing):
+            if k.startswith("final_"):
+                del timing[k]
+        counts = self.data["final_counts"] = {}
         model = None
         boxes = {}
-        for j, sid in enumerate(ids):
-            for i in range(self.n):
-                self.report("final", j * self.n + i, total)
-                seed = self.mask("draft", i, sid)
-                path = self.path("masks/base", i, sid)
-                stamp = path.with_suffix(".json")
-                cached = load(stamp, {})
+        io = 0
+        tasks = iter((sid, i) for sid in ids for i in range(self.n))
+        with ThreadPoolExecutor(1) as pool:
+            current = next(tasks)
+            pending = pool.submit(self.cut_inputs, *current, sig)
+            for index in range(len(ids) * self.n):
+                self.report("final", index, total)
+                sid, i = current
+                path, stamp, cached, inputs, elapsed = pending.result()
+                io += elapsed
+                current = next(tasks, None)
+                if current:
+                    pending = pool.submit(self.cut_inputs, *current, sig)
                 token = f"{sid}/{i}"
-                if cached.get("key") == sig and path.exists():
+                if inputs is None:
                     boxes[token] = cached["box"]
                     continue
+                seed, image, other = inputs
                 mask, box = seed, None
-                if self.cfg.quality == "final":
-                    if not seed.any():
-                        for k in (i - 1, i + 1):
-                            if 0 <= k < self.n:
-                                seed = self.mask("draft", k, sid)
-                                if seed.any():
-                                    break
+                if image is not None:
                     model = model or self.model(FINAL)
-                    image = self.image(i)
-                    other = self.other(i, sid)
-                    for padding in (0.24, 0.52, float("inf")):
+                    for label, padding in (
+                        ("first", 0.24),
+                        ("wide", 0.52),
+                        ("full", math.inf),
+                    ):
                         self.guard()
+                        before = time.monotonic()
                         mask, box = masks.recut(model, image, seed, padding, other)
+                        k = "final_" + label
+                        timing[k] = timing.get(k, 0) + time.monotonic() - before
+                        counts[label] = counts.get(label, 0) + 1
                         if not masks.touches(mask, box):
                             break
+                before = time.monotonic()
+                stamp.unlink(missing_ok=True)
                 write(path, mask)
                 boxes[token] = box
                 save(stamp, {"key": sig, "box": box})
+                io += time.monotonic() - before
+        for metric in ("start", "load", "infer"):
+            timing["final_cut_" + metric] = getattr(model, metric, 0)
         del model
+        timing["final_cut_io"] = io
+        timing["final_cut"] = time.monotonic() - start
+        for k in timing:
+            if k.startswith("final_"):
+                timing[k] = round(timing[k], 4)
         self.cache.update(selected=ids, boxes=boxes)
 
     def follow(self, ids, sig, names):
+        start = time.monotonic()
+        timing = self.data["timing"]
+        counts = self.data["final_counts"]
+        with tracker.session(timing, counts):
+            tracked = self.track_heroes(ids, sig, names)
+        timing["final_track"] = round(time.monotonic() - start, 4)
+        if "final_track_read" in timing:
+            timing["final_track_read"] = round(timing["final_track_read"], 4)
+        return tracked
+
+    def track_heroes(self, ids, sig, names):
         """Track every chosen hero with memory. False when no tracker could run."""
         n = self.n
         frames = self.data["frames"]
@@ -441,13 +497,20 @@ class Engine:
             shutil.rmtree(folder)
             folder.mkdir()
 
-            def base(i, sid=sid):
-                return self.mask("base", i, sid)
+            def fetch(layer, i, sid=sid):
+                self.guard()
+                start = time.monotonic()
+                mask = (
+                    self.other(i, sid) if layer == "other" else self.mask(layer, i, sid)
+                )
+                timing = self.data["timing"]
+                k = "final_track_read"
+                timing[k] = timing.get(k, 0) + time.monotonic() - start
+                return mask
 
-            def draft(i, sid=sid):
-                return self.mask("draft", i, sid)
-
-            others = lambda i, sid=sid: self.other(i, sid)
+            base = partial(fetch, "base")
+            draft = partial(fetch, "draft")
+            others = partial(fetch, "other")
             scores = follow.reliability(n, base, draft, others)
             chosen = follow.seeds(scores)
             if not any(scores):
@@ -478,17 +541,25 @@ class Engine:
                 ],
             }
 
-            def run(seeds, base=base, sid=sid, job=job, j=j):
+            reported = 0
+
+            def progress(i, total, j=j):
+                nonlocal reported
+                if i > reported:
+                    reported = i
+                    self.report("final", n * (len(ids) + j) + i, 2 * n * len(ids))
+
+            def run(
+                seeds, base=base, sid=sid, job=job, progress=progress, others=others
+            ):
                 job["prompts"] = [
-                    follow.prompt(i, base(i), self.other(i, sid)) for i in seeds
+                    follow.prompt(i, base(i), others(i)) for i in seeds
                 ]
                 for name in names:
                     done = tracker.track(
                         {**job, "model": name},
                         self.cancelled,
-                        lambda i, total: self.report(
-                            "final", n * len(ids) + j * n + i, 2 * n * len(ids)
-                        ),
+                        progress,
                     )
                     self.guard()
                     if done and all(
@@ -501,7 +572,7 @@ class Engine:
             chosen = [i for i in chosen if follow.area(base(i))]
             if not chosen or not run(chosen):
                 return False
-            tracked = lambda i, sid=sid: self.mask("track", i, sid)
+            tracked = partial(fetch, "track")
             if any(follow.clipped(tracked(i), job["boxes"][i]) for i in range(n)):
                 job["boxes"] = [[0, 0, frames["width"], frames["height"]]] * n
                 if not run(chosen):
@@ -517,7 +588,8 @@ class Engine:
     def check_tracked(self, ids, sig):
         n = self.n
         total = 3 * n * len(ids)
-        checks = []
+        checks = [None] * (n * len(ids))
+        sizes = {sid: [] for sid in ids}
         for j, sid in enumerate(ids):
             for i in range(n):
                 self.report("check", j * n + i, total)
@@ -538,22 +610,28 @@ class Engine:
                     if other != sid:
                         theirs = self.mask("track", i, other)
                         mask[(theirs > 127) & (theirs > prob)] = 0
+                sizes[sid].append(follow.area(mask))
                 write(self.path("masks/composed", i, sid), mask)
-        motion_field = None
-        for j, sid in enumerate(ids):
-            areas = [follow.area(self.mask("composed", i, sid)) for i in range(n)]
-            previous = current = None
-            following = self.gray_and("composed", 0, sid)
-            for i in range(n):
-                self.report("check", len(ids) * n + j * n + i, total)
-                previous, current = current, following
-                following = (
-                    self.gray_and("composed", i + 1, sid) if i + 1 < n else None
-                )
-                gray, mask = current
-                motion_field = motion_field or follow.Motion(gray.shape)
+
+        def composed(i):
+            gray = cv2.cvtColor(self.image(i), cv2.COLOR_BGR2GRAY)
+            return gray, {sid: self.mask("composed", i, sid) for sid in ids}
+
+        current, following = None, composed(0)
+        motion_field = follow.Motion(following[0].shape)
+        for i in range(n):
+            previous, current = current, following
+            following = composed(i + 1) if i + 1 < n else None
+            gray, layers = current
+            motion_field.maps.clear()
+            for j, sid in enumerate(ids):
+                self.report("check", len(ids) * (n + i) + j, total)
+                areas = sizes[sid]
+                mask = layers[sid]
                 prob = self.mask("track", i, sid)
-                neighbors = [p for p in (previous, following) if p is not None]
+                neighbors = [
+                    (p[0], p[1][sid]) for p in (previous, following) if p is not None
+                ]
                 mask, found = follow.repair(
                     motion_field,
                     gray,
@@ -563,9 +641,7 @@ class Engine:
                     neighbors,
                 )
                 near = [a for a in areas[max(0, i - 6) : i + 7] if a]
-                if not mask.any():
-                    found["collapse"] = False
-                elif near and areas[i] < 0.6 * np.median(near):
+                if not mask.any() or (near and areas[i] < 0.6 * np.median(near)):
                     found["collapse"] = False
                 if np.any(mask[[0, -1], :] > 127) or np.any(mask[:, [0, -1]] > 127):
                     found["cut_by_frame"] = False
@@ -574,24 +650,16 @@ class Engine:
                 write(output, mask)
                 core = mask > 127
                 score = float(prob[core].mean()) / 255 if core.any() else 0.0
-                checks.append(
-                    {
-                        "subject": sid,
-                        "frame": i,
-                        "score": round(score, 4),
-                        "reasons": list(found),
-                        "fixed": bool(found) and all(found.values()),
-                        "flagged": not all(found.values()),
-                    }
-                )
+                checks[j * n + i] = {
+                    "subject": sid,
+                    "frame": i,
+                    "score": round(score, 4),
+                    "reasons": list(found),
+                    "fixed": bool(found) and all(found.values()),
+                    "flagged": not all(found.values()),
+                }
         self.commit("check", sig, checks=checks)
         self.report("check", total, total)
-
-    def gray_and(self, stage, i, sid):
-        return (
-            cv2.cvtColor(self.image(i), cv2.COLOR_BGR2GRAY),
-            self.mask(stage, i, sid),
-        )
 
     def movement(self, i):
         gap = max(2, round(self.cfg.fps * 0.32))

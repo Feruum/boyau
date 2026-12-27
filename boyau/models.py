@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 
 import cv2
@@ -24,6 +25,7 @@ class Model:
         self.device = None
         self.gpu = self.session = None
         self.size = 320 if name == HUMAN else 1024
+        self.start = self.load = self.infer = 0.0
         self.report = None
         self.fallback = False
         if self.mode != "cpu":
@@ -42,8 +44,14 @@ class Model:
     def _predict(self, tensor):
         if self.mode != "cpu" and not self.fallback:
             try:
-                self.gpu = self.gpu or device.GPU(model_path(self.name), self.size)
-                return self.gpu.run(tensor), "cuda"
+                if self.gpu is None:
+                    self.gpu = device.GPU(model_path(self.name), self.size)
+                    self.start += getattr(self.gpu, "start", 0)
+                    self.load += getattr(self.gpu, "load", 0)
+                start = time.monotonic()
+                result = self.gpu.run(tensor)
+                self.infer += time.monotonic() - start
+                return result, "cuda"
             except (OSError, EOFError, RuntimeError, MemoryError) as exc:
                 self.close()
                 if self.mode == "cuda":
@@ -52,8 +60,14 @@ class Model:
                         "CUDA inference failed. Check driver, runtime and memory.",
                     ) from exc
                 self.fallback = True
-        self.session = self.session or device.session(model_path(self.name))
-        return device.infer(self.session, tensor), "cpu"
+        if self.session is None:
+            start = time.monotonic()
+            self.session = device.session(model_path(self.name))
+            self.load += time.monotonic() - start
+        start = time.monotonic()
+        result = device.infer(self.session, tensor)
+        self.infer += time.monotonic() - start
+        return result, "cpu"
 
     def __call__(self, image):
         size = self.size

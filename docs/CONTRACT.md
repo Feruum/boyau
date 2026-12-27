@@ -41,6 +41,22 @@ Hero clicks (additive)
 - After it, `eng.finish(subjects)` recomputes masks (tracker, edge), check, loop, paint and export. Hand-edited masks are kept.
 - State `tracker`: "sam2" (name of the model used) or "none" when the job ran without it (no GPU or weights missing).
 - State `timing`: {stage: seconds} measured for the last run of each stage.
+  Optional details for the last `final` run overlap and must not be added together.
+  - `final_cut` and `final_track` are wall times including setup, retries and shutdown.
+  - `final_cut_start`, `final_cut_load`, `final_cut_infer` measure CUDA process startup,
+    ONNX session creation and inference (including transfer). `final_cut_io` includes
+    prefetched input decoding and mask/stamp writes. `final_first`, `final_wide`,
+    `final_full` time recuts at each padding, including lazy model setup.
+  - `final_track_start`, `final_track_load` measure child startup and SAM imports/build.
+    `final_track_passes` includes prompts and propagation for all completed requests,
+    including retries. `final_track_propagate` and `final_track_clicks` time initial
+    and click propagation. `final_track_read`, `final_track_decode`, `final_track_write`
+    measure parent mask reads, child crop preprocessing and probability PNG writes.
+- State `final_counts` gives recuts by padding (`first`, `wide`, `full`), successful tracker
+  requests (`passes`), model loads (`loads`) and shared feature cache hits / encoder
+  runs (`hits`, `misses`), and retries without the cache after CUDA OOM (`oom_retries`).
+  Missing counts are zero. Failed child requests contribute
+  to wall time only. A cached final stage retains the previous measurements.
 - Check reasons are stable codes; new ones: `part_lost`, `background_between`, `collapse`, `cut_by_frame` (source crops the hero, not an engine fault).
 - State `tracker_available`: bool, whether clicks can be used on this machine now (weights and GPU present). Separate from `tracker`, the model used in the last run.
 - State `points_applied`: bool, whether the last masks were computed with the stored clicks.
