@@ -54,6 +54,7 @@ def main(argv=None):
         "outline",
         "steady",
         "boil",
+        "light",
         "ornament",
         "shadow",
         "herd-spread",

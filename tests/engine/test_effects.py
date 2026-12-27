@@ -149,3 +149,21 @@ def test_ornament_moves_with_the_hero():
     a, b, d = (paint.paint(image, mask, cfg, [0, 255], p) for p in (flat, zero, slid))
     assert np.abs(a.astype(int) - b).max() <= 2
     assert not np.array_equal(a, d) and np.array_equal(a[:, :, 3], d[:, :, 3])
+
+
+def test_light_opens_a_dark_hero_only():
+    image, mask = scene(0)
+
+    def shown(picture, light):
+        gray = cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY)
+        hist = cv2.calcHist([gray], [0], mask, [256], [0, 256]).ravel()
+        cfg = Settings(style="ink", light=light)
+        painted = paint.paint(picture, mask, cfg, paint.levels(hist))
+        return painted[mask > 0][:, :3].mean()
+
+    dark = np.uint8(image * 0.35)
+    dark[30:36] = 250  # a bright rim, as against the sun
+    assert shown(dark, 1.0) > 1.1 * shown(dark, 0)
+    bright = np.uint8(160 + image * 0.35)
+    bright[80:90] = 5
+    assert shown(bright, 1.0) == shown(bright, 0)
