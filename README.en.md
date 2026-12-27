@@ -46,3 +46,7 @@ python -m boyau.server
 Open [127.0.0.1:8300](http://127.0.0.1:8300/). The interface is in Russian and Kazakh. For NVIDIA setup see [docs/LICENSES.md](docs/LICENSES.md#runtime-selection-and-installation).
 
 Source footage and music belong to their owners and are shown as examples. See [media/CREDITS.md](media/CREDITS.md).
+
+## License
+
+The code is under [MIT](LICENSE). The films in `media/` are not covered. Models, libraries and the font keep their own licenses, see [docs/LICENSES.md](docs/LICENSES.md).
