@@ -174,11 +174,17 @@ export function result({
   const choice = job.settings.loop_choice,
     mode = job.settings.mode
   const cycle = mode === 'loop' && loops[choice]
-  const order = Array.from({ length: frames.count }, (_, i) => i).slice(
+  const sequence = Array.from({ length: frames.count }, (_, i) => i).slice(
     cycle ? cycle.start : 0,
     cycle ? cycle.end : frames.count,
   )
-  if (mode === 'pingpong') order.push(...order.slice(1, -1).reverse())
+  if (mode === 'pingpong') sequence.push(...sequence.slice(1, -1).reverse())
+  // Animating on twos or threes holds the picture, as the exported files do.
+  const hold = job.settings.hold || 1
+  const held = (j) => j - (j % hold)
+  const order = sequence.map((_, j) => sequence[held(j)])
+  // A held-out frame has no picture of its own: go to the entry that covers it.
+  const entryOf = (n) => Math.max(0, sequence.indexOf(n))
   const signal = page(
     4,
     t('Анимация готова', 'Анимация дайын'),
@@ -261,7 +267,7 @@ export function result({
   split()
   let playing =
     !matchMedia('(prefers-reduced-motion: reduce)').matches && order.length > 1
-  let index = Math.max(0, order.indexOf(frame)),
+  let index = entryOf(frame),
     timer,
     version = 0,
     metadata
@@ -281,6 +287,7 @@ export function result({
   }
   async function draw() {
     const v = ++version,
+      at = held(index),
       i = order[index],
       start = performance.now()
     clearTimeout(timer)
@@ -295,9 +302,9 @@ export function result({
     ctx.clearRect(0, 0, after.width, after.height)
     // Every layer shares the loop translation. Undo the crop of a visible sprite.
     const entry = metadata?.sprites.find(
-      (s) => s.frame === index && selected.includes(s.subject),
+      (s) => s.frame === at && selected.includes(s.subject),
     )
-    if (entry && !offsets.has(index)) {
+    if (entry && !offsets.has(at)) {
       const paint = layers[selected.indexOf(entry.subject)]
       ctx.drawImage(paint, 0, 0)
       const pixels = ctx.getImageData(0, 0, paint.width, paint.height).data
@@ -308,10 +315,10 @@ export function result({
           x = Math.min(x, (p >> 2) % paint.width)
           y = Math.min(y, Math.floor((p >> 2) / paint.width))
         }
-      offsets.set(index, [entry.offset[0] - x, entry.offset[1] - y])
+      offsets.set(at, [entry.offset[0] - x, entry.offset[1] - y])
     }
     if (entry) {
-      ;[dx, dy] = offsets.get(index)
+      ;[dx, dy] = offsets.get(at)
       ctx.clearRect(0, 0, after.width, after.height)
     }
     for (const paint of layers) ctx.drawImage(paint, dx, dy)
@@ -404,7 +411,7 @@ export function result({
       open = false
       $('viewer').hidden = false
       $('marking').hidden = true
-      index = Math.max(0, order.indexOf(marked()))
+      index = entryOf(marked())
       draw().catch(handle)
     }
   }

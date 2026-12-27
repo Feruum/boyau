@@ -56,6 +56,10 @@ def video(tmp_path, monkeypatch):
         {"dab": 3.5},
         {"edge": float("inf")},
         {"loop_choice": False},
+        {"brush": "spray"},
+        {"texture": 1},
+        {"hold": 4},
+        {"outline": 1.5},
     ],
 )
 def test_validation(change):

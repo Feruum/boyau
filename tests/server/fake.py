@@ -1,5 +1,6 @@
 """Use real validation and tiny deterministic frames instead of model inference."""
 
+import io
 import json
 import os
 import time
@@ -21,6 +22,18 @@ EXPORTS = (
     ("preview.webp", "preview"),
     ("demo.html", "html"),
 )
+
+
+def preview(folder, settings, subjects, frame):
+    time.sleep(float(os.getenv("FAKE_PREVIEW_DELAY", "0")))
+    if os.getenv("FAKE_PREVIEW_FAIL"):
+        raise EngineError("preview", "secret " + str(folder))
+    masks = [folder / f"masks/draft/{s}/{frame:05}.png" for s in subjects]
+    picture = Image.new("RGBA", (160, 90), "#673110")
+    picture.putalpha(Image.open(masks[0]))
+    data = io.BytesIO()
+    picture.save(data, "WEBP")
+    return data.getvalue()
 
 
 class Engine:

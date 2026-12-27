@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -14,7 +15,7 @@ from pathlib import Path
 import anyio
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
@@ -24,6 +25,11 @@ from .supervisor import Supervisor
 WEB = Path(__file__).resolve().parents[2] / "web"
 COOKIE = "boyau"
 MAX_POINTS = 200
+# What the one-frame preview may change: nothing that needs new frames or masks.
+LOOK_KEYS = frozenset(
+    "style palette dab contrast saturation edge brush texture texture_amount "
+    "outline ornament steady boil hold".split()
+)
 CSP = (
     "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
     "font-src 'self'; form-action 'none'; img-src 'self' blob: data:; media-src 'self' blob:"
@@ -178,6 +184,35 @@ def parse_points(api, row, obj, limits):
     return json.dumps(task | {"op": "points", "points": points})
 
 
+def parse_look(api, row, obj):
+    patch = obj.get("settings", {})
+    if (
+        obj.keys() - {"settings", "subjects", "frame"}
+        or type(patch) is not dict
+        or patch.keys() - LOOK_KEYS
+    ):
+        raise Problem("settings")
+    state = json.loads(row["state"])
+    known = {s["id"] for s in state.get("subjects", [])}
+    subjects = obj.get("subjects")
+    if (
+        type(subjects) is not list
+        or not subjects
+        or len(subjects) > len(known)
+        or any(type(i) is not int or i not in known for i in subjects)
+        or len(set(subjects)) != len(subjects)
+    ):
+        raise Problem("subject")
+    frame = obj.get("frame")
+    if type(frame) is not int or not 0 <= frame < state.get("frames", {}).get("count", 0):
+        raise Problem("settings")
+    try:
+        settings = api.Settings.from_dict(json.loads(row["settings"]) | patch)
+    except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
+        raise Problem("settings")
+    return settings, subjects, frame
+
+
 def live(folder):
     """What the running engine has recorded so far: device and measured times."""
     try:
@@ -207,6 +242,8 @@ def create_app(root=None, limits=None, module="boyau.engine", presets=None):
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store
+    # A preview is heavy and outside the job queue: never more than one.
+    previewing = threading.Lock()
 
     def sign(value):
         return hmac.digest(app.state.key, value.encode(), hashlib.sha256).hex()
@@ -360,6 +397,34 @@ def create_app(root=None, limits=None, module="boyau.engine", presets=None):
             store.idle(row)
             store.enqueue(db, row["id"], parse_points(api, row, obj, limits))
         return {"id": jid}
+
+    @app.post("/api/jobs/{jid}/look")
+    async def look(request: Request, jid: str):
+        obj = await payload(request)
+        api = await run_in_threadpool(importlib.import_module, module)
+        with store.db() as db:
+            row = store.get(db, jid, request.state.owner)
+            store.idle(row)
+        settings, subjects, frame = parse_look(api, row, obj)
+        if not previewing.acquire(blocking=False):
+            raise Problem("busy_preview", 429)
+
+        def work():
+            # Released here: the painting goes on even if the visitor has left.
+            try:
+                return api.preview(store.root / row["id"], settings, subjects, frame)
+            finally:
+                previewing.release()
+
+        try:
+            data = await run_in_threadpool(work)
+        except api.EngineError as exc:
+            if exc.code == "missing":
+                raise Problem("missing", 404)
+            raise Problem("settings")
+        except OSError:
+            raise Problem("missing", 404)
+        return Response(data, media_type="image/webp")
 
     @app.post("/api/jobs/{jid}/cancel")
     def cancel(request: Request, jid: str):

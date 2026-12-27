@@ -21,13 +21,15 @@
 
 - Finds the hero by itself. Pick one or several, each gets its own layer.
 - Paints in five styles, with your own palette and dab size.
+- Changes the brush and the material: dabs along the form, separate strokes, watercolour, paper, canvas, felt, ink outline and the Kazakh ram's horn ornament.
+- Animates on twos and threes, with a living line.
 - Finds a loop in repeating motion.
 - Flags doubtful frames, so you can fix them with a click or a brush.
 - Exports transparent WebM, animated WebP, PNG frames, sprite atlases and an HTML player.
 
 ## Where the AI is
 
-Neural networks (SAM 2.1 and BiRefNet) only find and cut out the hero. The painting is a plain algorithm: a Kuwahara filter plus a colour palette. The motion stays exactly as filmed. Everything runs on your own machine.
+Neural networks (SAM 2.1 and BiRefNet) only find and cut out the hero. The painting is done by plain algorithms: Kuwahara filters, Hertzmann-style strokes and a colour palette. The motion stays exactly as filmed. Everything runs on your own machine.
 
 ## Run it
 

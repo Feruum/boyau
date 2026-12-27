@@ -80,11 +80,11 @@ def rank(poses, fps, cancel):
     return chosen
 
 
-def sequence(n, mode, loops, choice, centers):
+def sequence(n, mode, loops, choice, centers, hold=1):
     if mode == "loop" and loops:
         s, e = loops[choice]["start"], loops[choice]["end"]
         dx, dy = np.subtract(centers[e], centers[s])
-        return [
+        order = [
             (
                 i,
                 round(dx * (0.5 - (i - s) / (e - s))),
@@ -92,7 +92,9 @@ def sequence(n, mode, loops, choice, centers):
             )
             for i in range(s, e)
         ]
-    order = list(range(n))
-    if mode == "pingpong":
-        order += order[-2:0:-1]
-    return [(i, 0, 0) for i in order]
+    else:
+        order = [(i, 0, 0) for i in range(n)]
+        if mode == "pingpong":
+            order += order[-2:0:-1]
+    # On twos or threes: a drawing stays for several frames, the length is unchanged.
+    return [order[j - j % hold] for j in range(len(order))]

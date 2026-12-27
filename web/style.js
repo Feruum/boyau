@@ -214,8 +214,9 @@ export function style({
   handle,
 }) {
   const subjects = view.selection
+  // Jobs made before the effects existed lack their keys.
   const { frames } = job.state,
-    cfg = { ...job.settings },
+    cfg = { ...effects, ...job.settings },
     presets = session.presets
   const controls = {
     dab: [t('Размер мазка', 'Жағынды өлшемі'), 1, 32, 1],
@@ -223,6 +224,52 @@ export function style({
     saturation: [t('Насыщенность', 'Қанықтық'), 0, 4, 0.05],
     edge: [t('Чёткость края', 'Жиек анықтығы'), 0, 4, 0.05],
   }
+  const fine = {
+    contrast: controls.contrast,
+    saturation: controls.saturation,
+    edge: controls.edge,
+    steady: [t('Стабильность мазков', 'Жағындылардың тұрақтылығы'), 0, 1, 0.05],
+    boil: [t('Дрожание линии', 'Сызықтың дірілі'), 0, 1, 0.05],
+  }
+  const lines = {
+    outline: [t('Контур', 'Жиек сызығы'), 0, 1, 0.05],
+    ornament: [t('Орнамент (қошқар мүйіз)', 'Ою-өрнек (қошқар мүйіз)'), 0, 1, 0.05],
+  }
+  const strength = [t('Сила фактуры', 'Фактура күші'), 0, 1, 0.05]
+  const sliders = { dab: controls.dab, texture_amount: strength, ...lines, ...fine }
+  const choices = {
+    brush: [
+      t('Кисть', 'Қылқалам'),
+      {
+        classic: t('Классика', 'Классикалық'),
+        flow: t('По форме', 'Пішін бойымен'),
+        strokes: t('Мазки кистью', 'Қылқалам жағындылары'),
+        watercolor: t('Акварель', 'Акварель'),
+      },
+    ],
+    texture: [
+      t('Фактура', 'Фактура'),
+      {
+        none: t('Нет', 'Жоқ'),
+        paper: t('Бумага', 'Қағаз'),
+        canvas: t('Холст', 'Кенеп'),
+        grain: t('Зерно', 'Түйіршік'),
+        impasto: t('Густая краска', 'Қалың бояу'),
+        felt: t('Войлок', 'Киіз'),
+      },
+    ],
+    hold: [
+      t('Кадры рисунка', 'Сурет кадрлары'),
+      {
+        1: t('Каждый кадр', 'Әр кадр сайын'),
+        2: t('На двойки', 'Екі кадрда бір'),
+        3: t('На тройки', 'Үш кадрда бір'),
+      },
+    ],
+  }
+  const choice = (k) =>
+    `<label>${choices[k][0]}<select id="${k}">${options(choices[k][1], cfg[k])}</select></label>`
+  const range = (k) => slide(k, ...sliders[k], cfg[k])
   const { points, pending: unsent } = stored(job)
   const pending = unsent && canTrack(job.state)
   const signal = page(
@@ -232,7 +279,7 @@ export function style({
     <div class="grid"><div class="panel sticky stack">
       <div class="stage checker"><canvas id="preview"></canvas></div>
       ${slide('frame', frameLabel, 1, frames.count, 1, frame + 1)}
-      <p>${t('Предпросмотр одного кадра. В анимации цвета зависят от всего отрывка.', 'Бір кадрдың көрінісі. Анимациядағы түстер бүкіл үзіндіге байланысты.')}</p>
+      <p>${t('Предпросмотр одного кадра, уточняется после изменений. Цвета в анимации зависят от всего отрывка.', 'Бір кадрдың көрінісі, өзгерістен кейін нақтыланады. Анимациядағы түстер бүкіл үзіндіге байланысты.')}</p>
       ${button('back', t('Сменить героя', 'Кейіпкерді өзгерту'))}
     </div><div class="panel stack">
       <div class="presets">${Object.entries(presets)
@@ -242,9 +289,15 @@ export function style({
         )
         .join('')}</div>
       <div class="row" id="palette"></div>
-      ${Object.entries(controls)
-        .map(([k, args]) => slide(k, ...args, cfg[k]))
-        .join('')}
+      ${range('dab')}
+      <h2>${t('Эффекты', 'Әсерлер')}</h2>
+      ${choice('brush')}
+      ${choice('texture')}
+      <div id="strength">${range('texture_amount')}</div>
+      ${Object.keys(lines).map(range).join('')}
+      <details><summary>${t('Тонкая настройка', 'Нәзік баптау')}</summary>
+        <div class="stack">${Object.keys(fine).map(range).join('')}${choice('hold')}</div>
+      </details>
       <label>${t('Качество', 'Сапа')}<select id="quality">${options({ draft: t('Черновое', 'Нобай'), final: t('Высокое', 'Жоғары') }, cfg.quality)}</select></label>
       <label>${t('Движение', 'Қозғалыс')}<select id="mode">${options(modes, cfg.mode)}</select></label>
       ${pending ? `<p>${t('Отправим отметки на обработку.', 'Белгілерді өңдеуге жібереміз.')}</p>` : ''}
@@ -260,8 +313,72 @@ export function style({
   let run,
     filtered,
     last,
-    serial = 0
+    width,
+    height,
+    serial = 0,
+    wanted = 0,
+    timer,
+    request
+  // The server paints the frame exactly, once the controls rest.
+  function cancel() {
+    wanted++
+    clearTimeout(timer)
+    request?.abort()
+  }
+  function refresh() {
+    cancel()
+    const v = wanted
+    timer = setTimeout(() => accurate(v), 250)
+  }
+  async function accurate(v, attempt = 1) {
+    if (signal.aborted || v !== wanted) return
+    request = new AbortController()
+    try {
+      const response = await fetch('/api/jobs/' + job.id + '/look', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': session.csrf,
+        },
+        body: JSON.stringify({
+          settings: look(),
+          subjects,
+          frame: +$('frame').value - 1,
+        }),
+        signal: request.signal,
+      })
+      if (v !== wanted) return
+      // Another preview is still being painted.
+      if (response.status === 429 && attempt < 8) {
+        timer = setTimeout(
+          () => accurate(v, attempt + 1),
+          Math.min(1500, 300 * attempt),
+        )
+        return
+      }
+      if (!response.ok) return paint()
+      const picture = await createImageBitmap(await response.blob())
+      if (signal.aborted || v !== wanted) return
+      c.width = picture.width
+      c.height = picture.height
+      ctx.drawImage(picture, 0, 0)
+    } catch {
+      // The quick approximation stays: a preview is never worth an error.
+      if (v === wanted) paint()
+    }
+  }
+  signal.addEventListener('abort', cancel)
+  const look = () => ({
+    style: cfg.style,
+    palette: cfg.palette,
+    dab: cfg.dab,
+    contrast: cfg.contrast,
+    saturation: cfg.saturation,
+    edge: cfg.edge,
+    ...Object.fromEntries(Object.keys(effects).map((k) => [k, cfg[k]])),
+  })
   async function load() {
+    cancel()
     const v = ++serial,
       i = +$('frame').value - 1
     $('frameOut').value = i + 1
@@ -280,19 +397,18 @@ export function style({
       union.getContext('2d').drawImage(maskCanvas(mask, 'white'), 0, 0, c.width, c.height)
     ctx.drawImage(union, 0, 0)
     ctx.globalCompositeOperation = 'source-over'
-    run = filter(
-      ctx.getImageData(0, 0, c.width, c.height).data,
-      c.width,
-      c.height,
-    )
+    width = c.width
+    height = c.height
+    run = filter(ctx.getImageData(0, 0, width, height).data, width, height)
     last = null
     paint()
+    refresh()
   }
   function paint() {
     if (!run || signal.aborted) return
     if (last !== cfg.dab) {
       filtered = run(
-        Math.max(1, Math.round((cfg.dab * c.width) / frames.width)),
+        Math.max(1, Math.round((cfg.dab * width) / frames.width)),
       )
       last = cfg.dab
     }
@@ -307,11 +423,7 @@ export function style({
       : { steppe: 0.36, gold: 0.78, night: 0.89, poster: 0.94, ink: 1 }[
           cfg.style
         ]
-    const out = new ImageData(
-        new Uint8ClampedArray(filtered),
-        c.width,
-        c.height,
-      ),
+    const out = new ImageData(new Uint8ClampedArray(filtered), width, height),
       data = out.data
     for (let i = 0; i < data.length; i += 4) {
       if (!data[i + 3]) continue
@@ -332,6 +444,8 @@ export function style({
         data[i + k] = l + (data[i + k] - l) * cfg.saturation
       data[i + 3] = (data[i + 3] - 128) * (0.95 + 0.7 * cfg.edge) + 128
     }
+    c.width = width
+    c.height = height
     ctx.putImageData(out, 0, 0)
   }
   function palette() {
@@ -346,8 +460,17 @@ export function style({
     $('palette').oninput = () => {
       cfg.palette = Array.from($('palette').children, (v) => v.value)
       paint()
+      refresh()
     }
     paint()
+    refresh()
+  }
+  function sync() {
+    for (const k in effects) {
+      $(k).value = cfg[k]
+      if (k in sliders) $(k + 'Out').value = cfg[k]
+    }
+    $('strength').hidden = cfg.texture === 'none'
   }
   for (const k in presets) {
     $(k)
@@ -356,29 +479,30 @@ export function style({
     $(k).onclick = () => {
       cfg.style = k
       cfg.palette = null
+      for (const key in effects) cfg[key] = presets[k].look?.[key] ?? cfg[key]
+      sync()
       palette()
     }
   }
-  for (const k in controls)
+  for (const k in sliders)
     $(k).oninput = () => {
       cfg[k] = +$(k).value
       $(k + 'Out').value = cfg[k]
-      requestAnimationFrame(paint)
+      // The approximation knows nothing of the effects: leave the picture.
+      if (k in controls) requestAnimationFrame(paint)
+      refresh()
+    }
+  for (const k in choices)
+    $(k).oninput = () => {
+      cfg[k] = k === 'hold' ? +$(k).value : $(k).value
+      sync()
+      refresh()
     }
   $('frame').oninput = () => load().catch(handle)
   $('back').onclick = () => show('pick', view.subject, 0, subjects)
   $('render').onclick = () => {
-    const { style, palette, dab, contrast, saturation, edge } = cfg,
-      quality = $('quality').value
-    const settings = {
-      style,
-      palette,
-      dab,
-      contrast,
-      saturation,
-      edge,
-      mode: $('mode').value,
-    }
+    const quality = $('quality').value
+    const settings = { ...look(), mode: $('mode').value }
     const repaint = quality === cfg.quality &&
       job.selected.length === subjects.length &&
       subjects.every((id, i) => job.selected[i] === id)
@@ -396,8 +520,20 @@ export function style({
         settings,
       })
   }
+  sync()
   palette()
   load().catch(handle)
+}
+// The effects and their values for jobs and presets that do not name them.
+const effects = {
+  brush: 'classic',
+  texture: 'none',
+  texture_amount: 0.5,
+  outline: 0,
+  ornament: 0,
+  steady: 0,
+  boil: 0,
+  hold: 1,
 }
 export const modes = {
   loop: t('Лучший цикл', 'Үздік цикл'),

@@ -3,6 +3,165 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const { chromium } = require('playwright')
 
+// Effect settings of a job made before they existed.
+const plain = {
+  brush: 'classic', texture: 'none', texture_amount: 0.5, outline: 0,
+  ornament: 0, steady: 0, boil: 0, hold: 1,
+}
+const effectsOf = (body) =>
+  Object.fromEntries(Object.keys(plain).map((k) => [k, body.settings[k]]))
+const green = Buffer.from('UklGRiIAAABXRUJQVlA4TBYAAAAvn0AWAAfQ/4j+hwFICP//KxH9Tw0C', 'base64')
+
+async function checkStyle(browser, lang, width) {
+  const page = await browser.newPage({ viewport: { width, height: 844 } })
+  page.setDefaultTimeout(4000)
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const look = {
+    brush: 'watercolor', texture: 'paper', texture_amount: 0.5, outline: 0.8,
+    ornament: 0.6, steady: 0.6, boil: 0.35, hold: 2,
+  }
+  const presets = {
+    steppe: { ru: 'Степь', kk: 'Дала', palette: ['#201a37', '#ae7958', '#fff1cb'] },
+    ink: { ru: 'Тушь', kk: 'Тушь', palette: ['#0a1019', '#48525c', '#fff8eb'], look },
+  }
+  const job = {
+    id: 'test', expires: Date.now() / 1000 + 600, status: 'draft', info: { duration: 8 },
+    settings: { start: 1, end: 3, fps: 10, mode: 'range', quality: 'draft', style: 'steppe',
+      palette: null, dab: 4, contrast: 1, saturation: 1, edge: 1 },
+    selected: [],
+    state: { frames: { count: 5, width: 160, height: 90, fps: 10 },
+      subjects: [{ id: 1, color: '#ff2244' }], checks: [], loops: [], exports: [] },
+  }
+  const asked = []
+  let reply = 'busy', held, submitted
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url()).pathname
+    if (url === '/api/session') return route.fulfill({ json: { csrf: 'token', presets } })
+    if (url === '/api/jobs/test/look') {
+      assert.equal(route.request().headers()['x-csrf-token'], 'token')
+      asked.push(route.request().postDataJSON())
+      if (reply === 'busy') {
+        reply = 'green'
+        return route.fulfill({ status: 429, json: { error: 'busy_preview' } })
+      }
+      if (reply === 'hold') return (held = route)
+      if (reply === 'fail') return route.fulfill({ status: 204 })
+      return route.fulfill({ contentType: 'image/webp', body: green })
+    }
+    if (route.request().method() === 'POST') {
+      submitted = route.request().postDataJSON()
+      return route.fulfill({ json: { id: job.id } })
+    }
+    if (url === '/api/jobs/test') return route.fulfill({ json: job })
+    if (url.includes('/file/')) {
+      const shape = url.includes('/frames/')
+        ? '<rect width="160" height="90" fill="#769993"/>'
+        : '<rect width="160" height="90" fill="black"/><ellipse cx="80" cy="45" rx="35" ry="35" fill="white"/>'
+      return route.fulfill({ contentType: 'image/svg+xml',
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90">${shape}</svg>` })
+    }
+    return route.fulfill({ path: path.join(__dirname, '../../web', url === '/' ? 'index.html' : url) })
+  })
+  await page.addInitScript((lang) => {
+    localStorage.job = 'test'
+    localStorage.lang = lang
+  }, lang)
+  await page.goto('http://boyau.test/')
+  await page.click('#next')
+  const isGreen = () => page.waitForFunction(() => {
+    const c = document.querySelector('#preview')
+    return c.getContext('2d').getImageData(c.width / 2, c.height / 2, 1, 1).data.join() === '0,255,0,255'
+  })
+  const pixel = () => page.locator('#preview').evaluate((c) =>
+    c.getContext('2d').getImageData(c.width / 2, c.height / 2, 1, 1).data.join())
+  const values = async () => Object.fromEntries(await Promise.all(Object.keys(plain).map(
+    async (k) => [k, ['brush', 'texture'].includes(k) ? await page.inputValue('#' + k) : +(await page.inputValue('#' + k))])))
+  // A busy server is asked again.
+  await isGreen()
+  assert.equal(asked.length, 2)
+  assert.deepEqual(await values(), plain)
+  assert.ok(await page.isHidden('#strength'))
+  await page.click('#ink')
+  assert.deepEqual(await values(), look)
+  assert.ok(await page.isVisible('#strength'))
+  await isGreen()
+  assert.deepEqual(effectsOf(asked.at(-1)), look)
+  assert.deepEqual(asked.at(-1).subjects, [1])
+  assert.equal(asked.at(-1).frame, 0)
+  // A preset without a look leaves the effects alone.
+  await page.click('#steppe')
+  assert.deepEqual(await values(), look)
+  await isGreen()
+  // An answer to an older request is never drawn.
+  reply = 'hold'
+  await Promise.all([page.waitForRequest('**/look'), page.selectOption('#brush', 'flow')])
+  await page.waitForTimeout(100)
+  reply = 'fail'
+  await page.press('#dab', 'ArrowRight')
+  await held.fulfill({ contentType: 'image/webp', body: green }).catch(() => {})
+  await page.waitForTimeout(500)
+  assert.notEqual(await pixel(), '0,255,0,255')
+  assert.equal(await page.textContent('#error'), '')
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+  await page.click('summary')
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+  if (process.env.SCREENSHOTS) {
+    reply = 'green'
+    await page.click('#ink')
+    await isGreen()
+    await page.screenshot({ path: path.join(process.env.SCREENSHOTS, `style-${lang}-${width}.png`), fullPage: true })
+  }
+  await page.selectOption('#hold', '3')
+  await Promise.all([page.waitForResponse('**/api/jobs/test'), page.click('#render')])
+  assert.equal(submitted.op, 'finish')
+  assert.equal(submitted.settings.hold, 3)
+  assert.equal(submitted.settings.texture, 'paper')
+  assert.deepEqual(Object.keys(effectsOf(submitted)).filter((k) => submitted.settings[k] === undefined), [])
+  assert.deepEqual(errors, [])
+  await page.close()
+}
+
+// Animating on twos: the player holds the same entries as the exported files.
+async function checkHold(browser) {
+  const page = await browser.newPage({ reducedMotion: 'reduce' })
+  page.setDefaultTimeout(4000)
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const job = {
+    id: 'test', expires: Date.now() / 1000 + 600, status: 'done', info: { duration: 8 },
+    settings: { start: 0, end: 1, fps: 10, mode: 'range', hold: 2 }, selected: [1],
+    state: { frames: { count: 5, width: 160, height: 90, fps: 10 },
+      subjects: [{ id: 1, color: '#ff2244' }], checks: [], loops: [], exports: [{ name: 'frames.zip', bytes: 10 }] },
+  }
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url()).pathname
+    if (url === '/api/session') return route.fulfill({ json: { presets: {} } })
+    if (url === '/api/jobs/test') return route.fulfill({ json: job })
+    if (url.includes('/file/')) {
+      // The red level names the source frame.
+      const red = url.includes('/painted/') ? Number(url.split('/').at(-1)) * 50 : 0
+      return route.fulfill({ contentType: 'image/svg+xml',
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="rgb(${red},0,0)"/></svg>` })
+    }
+    return route.fulfill({ path: path.join(__dirname, '../../web', url === '/' ? 'index.html' : url) })
+  })
+  await page.addInitScript(() => { localStorage.job = 'test' })
+  await page.goto('http://boyau.test/')
+  for (const [entry, frame] of [[0, 0], [1, 0], [2, 2], [3, 2], [4, 4]]) {
+    await page.locator('#seek').evaluate((el, v) => {
+      el.value = v
+      el.dispatchEvent(new Event('input'))
+    }, entry)
+    await page.waitForFunction(([n, red]) => {
+      return document.querySelector('#num').value.startsWith(n + ' /') &&
+        document.querySelector('#after').getContext('2d').getImageData(5, 5, 1, 1).data[0] === red
+    }, [entry + 1, frame * 50])
+  }
+  assert.deepEqual(errors, [])
+  await page.close()
+}
+
 async function check(browser, lang, result, available, many = false, width = 390) {
   const page = await browser.newPage({
     viewport: { width, height: 844 },
@@ -45,6 +204,8 @@ async function check(browser, lang, result, available, many = false, width = 390
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url()).pathname
     if (url === '/api/session') return route.fulfill({ json: { presets } })
+    // A preview is not a submission. An empty answer keeps the approximation.
+    if (url === '/api/jobs/test/look') return route.fulfill({ status: 204 })
     if (url === '/api/jobs/test/points' || route.request().method() === 'POST') {
       submitted = route.request().postDataJSON()
       return route.fulfill({ json: { id: job.id } })
@@ -135,6 +296,7 @@ async function check(browser, lang, result, available, many = false, width = 390
       if (width > 390) {
         await Promise.all([page.waitForResponse('**/api/jobs/test'), page.click('#render')])
         assert.equal(submitted.op, 'finish')
+        assert.deepEqual(effectsOf(submitted), plain)
         assert.deepEqual(submitted.subjects, [1, 2])
         assert.deepEqual(errors, [])
         await page.close()
@@ -151,6 +313,7 @@ async function check(browser, lang, result, available, many = false, width = 390
       await page.click('#next')
       await page.click('#render')
       await page.waitForSelector('#mark-yes')
+      assert.deepEqual(effectsOf(submitted), plain)
       assert.deepEqual(submitted.points.map((p) => p.subject), [1, 2])
     }
     assert.deepEqual(submitted.subjects, [1, 2])
@@ -211,6 +374,9 @@ async function run() {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ['--disable-gpu'] })
   try {
     await checkTiming(browser)
+    await checkHold(browser)
+    for (const lang of ['ru', 'kk'])
+      for (const width of [390, 1280]) await checkStyle(browser, lang, width)
     await check(browser, 'ru', false, true, true, 1280)
     for (const lang of ['ru', 'kk']) {
       await check(browser, lang, false, false)

@@ -1,11 +1,16 @@
 """One writer per job. Completed stages and expensive frame results survive restarts."""
 
 import math
+import os
 import shutil
 import tempfile
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import wraps
+from io import BytesIO
+from itertools import islice
 from pathlib import Path
 from uuid import uuid4
 
@@ -19,8 +24,18 @@ from .media import Cancelled, EngineError
 from .models import FINAL, GENERAL, HUMAN, Model
 from .settings import Settings
 from .storage import digest, file, key, load, read, save, write
+from .temporal import Clip
 
-__all__ = ["Cancelled", "Engine", "EngineError", "Settings"]
+__all__ = ["Cancelled", "Engine", "EngineError", "Settings", "preview"]
+EFFECTS = (
+    "brush",
+    "texture",
+    "texture_amount",
+    "outline",
+    "steady",
+    "boil",
+    "ornament",
+)
 STAGES = ("extract", "draft", "subjects", "final", "check", "loop", "paint", "export")
 
 
@@ -35,6 +50,60 @@ def safe(fn):
             raise EngineError("processing", "Could not process this job.") from exc
 
     return wrapper
+
+
+def draw(clip, i, sid, mask, cfg, levels, alone=False):
+    """One painted frame, with what its effects need from the rest of the clip.
+    Alone, for a preview, it skips what has to be followed from the first frame."""
+    place = paint.Place(phase=i)
+    if cfg.ornament or cfg.texture != "none" or cfg.brush == "watercolor":
+        centers, place.size = clip.centers(sid)
+        place.center = centers[i]
+    if cfg.brush == "strokes" and not alone:
+        place.seeds = clip.seeds(sid)[i]
+    if cfg.ornament and not alone:
+        place.drift = clip.drifts(sid)[i]
+    return paint.paint(clip.steady(i, cfg.steady), mask, cfg, levels, place)
+
+
+@safe
+def preview(root, settings, subjects, frame):
+    """One frame as the paint stage would draw it, WebP with alpha. Changes nothing."""
+    root = Path(root)
+    n = load(root / "state.json", {}).get("frames", {}).get("count", 0)
+    if not 0 <= frame < n:
+        raise EngineError("missing", "Missing frame.")
+
+    def mask(i, sid):
+        for layer in ("edited", "final", "draft"):
+            path = file(root, "masks/" + layer, i, sid)
+            if path.exists():
+                return read(path)
+        raise EngineError("missing", "Missing mask.")
+
+    clip = Clip(n, lambda i: read(file(root, "frames", i)), mask, settings.dab)
+    known = load(root / "engine.json", {}).get("levels", {})
+    canvas = None
+    for sid in subjects:
+        levels = known.get(str(sid))
+        if not levels:
+            # Before processing there are only draft masks: a few frames are enough.
+            hist = np.zeros(256)
+            for i in {round(k * (n - 1) / 7) for k in range(8)}:
+                gray = cv2.cvtColor(clip.image(i), cv2.COLOR_BGR2GRAY)
+                inner = np.uint8(mask(i, sid) > 180)
+                hist += cv2.calcHist([gray], [0], inner, [256], [0, 256]).ravel()
+            levels = paint.levels(hist)
+        painted = draw(clip, frame, sid, mask(frame, sid), settings, levels, alone=True)
+        layer = Image.fromarray(cv2.cvtColor(painted, cv2.COLOR_BGRA2RGBA))
+        if canvas is None:
+            canvas = layer
+        else:
+            canvas.alpha_composite(layer)
+    canvas.thumbnail((960, 960))
+    out = BytesIO()
+    canvas.save(out, "WEBP", quality=88, method=2)
+    return out.getvalue()
 
 
 def check_points(points, subjects, count):
@@ -771,16 +840,26 @@ class Engine:
 
     def render(self, ids, sig):
         cfg = self.cfg
-        style = key(
-            [
-                sig,
-                cfg.style,
-                cfg.palette,
-                cfg.saturation,
-                cfg.contrast,
-                cfg.dab,
-                cfg.edge,
-            ]
+        look = [
+            sig,
+            cfg.style,
+            cfg.palette,
+            cfg.saturation,
+            cfg.contrast,
+            cfg.dab,
+            cfg.edge,
+        ]
+        # Only what differs from the classic picture: older jobs stay valid.
+        effects = {
+            k: getattr(cfg, k) for k in EFFECTS if getattr(cfg, k) != getattr(Settings, k)
+        }
+        style = key([*look, "effects-v1", effects] if effects else look)
+        clip = Clip(
+            self.n,
+            self.image,
+            lambda i, sid: self.mask("final", i, sid),
+            cfg.dab,
+            self.guard,
         )
         stamps = self.cache.setdefault("painted", {})
         total = self.n * len(ids)
@@ -799,28 +878,49 @@ class Engine:
             for later in ("paint", "export"):
                 self.cache.pop(later, None)
             save(self.manifest, self.cache)
+        todo = []
         for j, sid in enumerate(ids):
             for i in range(self.n):
-                self.guard()
-                edit = self.path("masks/edited", i, sid)
-                path = self.path("painted", i, sid)
                 token = f"{sid}/{i}"
-                frame_key = keys[token]
-                if stamps.get(token) == frame_key and path.exists():
-                    continue
+                path = self.path("painted", i, sid)
+                if stamps.get(token) != keys[token] or not path.exists():
+                    todo.append((j, i, sid, token, path))
+
+        def job(i, sid):
+            edit = self.path("masks/edited", i, sid)
+            mask = read(edit) if edit.exists() else self.mask("final", i, sid)
+            return draw(clip, i, sid, mask, cfg, self.cache["levels"][str(sid)])
+
+        # The classic filter is quick and uses every core by itself.
+        large = self.data["frames"]["width"] * self.data["frames"]["height"] > 2_500_000
+        workers = 1 if not effects or large else max(1, min(4, (os.cpu_count() or 1) // 2))
+        # Followed once from the first frame, before the threads need it.
+        for sid in ids if todo else ():
+            if cfg.brush == "strokes":
+                clip.seeds(sid)
+            if cfg.ornament:
+                clip.drifts(sid)
+            elif effects:
+                clip.centers(sid)
+        pool = ThreadPoolExecutor(workers)
+        try:
+            running = deque()
+            waiting = iter(todo)
+            for item in islice(waiting, workers):
+                running.append((item, pool.submit(job, *item[1:3])))
+            while running:
+                (j, i, sid, token, path), future = running.popleft()
                 self.report("paint", j * self.n + i, total)
                 painted = True
-                mask = read(edit) if edit.exists() else self.mask("final", i, sid)
-                write(
-                    path,
-                    paint.paint(
-                        self.image(i), mask, cfg, self.cache["levels"][str(sid)]
-                    ),
-                )
-                stamps[token] = frame_key
+                write(path, future.result())
+                stamps[token] = keys[token]
                 self.cache.pop("export", None)
                 if i % 8 == 0:
                     save(self.manifest, self.cache)
+                for item in islice(waiting, 1):
+                    running.append((item, pool.submit(job, *item[1:3])))
+        finally:
+            pool.shutdown(cancel_futures=True)
         if painted:
             self.data.setdefault("timing", {})["paint"] = round(
                 time.monotonic() - start, 2
@@ -834,13 +934,14 @@ class Engine:
         if cfg.mode == "loop" and choice >= max(1, len(ranked)):
             raise EngineError("loop", "Unknown loop candidate.")
         sequence = loops.sequence(
-            self.n, cfg.mode, ranked, choice, self.cache["centers"]
+            self.n, cfg.mode, ranked, choice, self.cache["centers"], cfg.hold
         )
         warnings = [w for w in self.data["warnings"] if w != "no_good_loop"]
         if cfg.mode == "loop" and not ranked:
             warnings.append("no_good_loop")
         export_sig = key(
             [paint_sig, cfg.mode, choice, cfg.mobile_scale, cfg.webp_quality]
+            + ([cfg.hold] if cfg.hold > 1 else [])
         )
         if any(
             not (self.root / item["path"]).is_file() for item in self.data["exports"]

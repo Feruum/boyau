@@ -735,3 +735,7 @@ h1:focus {
 #preview {
   max-width: min(100%, var(--display-width, 100%));
 }
+
+details > .stack {
+  padding-top: 8px;
+}

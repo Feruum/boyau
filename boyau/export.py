@@ -18,6 +18,7 @@ class Atlas:
     def __init__(self, folder, name, scale, quality):
         self.folder, self.name, self.scale, self.quality = folder, name, scale, quality
         self.entries = []
+        self.drawn = {}
         self.pages = []
         self.canvas = None
         self.x = self.y = self.row = self.width = 0
@@ -37,9 +38,21 @@ class Atlas:
         self.x = self.y = self.row = self.width = 0
         self.canvas = None
 
-    def add(self, frame, sid, rgba, offset):
+    def add(self, frame, sid, rgba, offset, source=None):
+        """source names the drawing: shown again, it is stored once."""
         x, y, w, h = cv2.boundingRect(rgba[:, :, 3])
         if not w:
+            return
+        entry = {
+            "frame": frame,
+            "subject": sid,
+            "offset": [
+                round((x + offset[0]) * self.scale),
+                round((y + offset[1]) * self.scale),
+            ],
+        }
+        if source is not None and (source, sid) in self.drawn:
+            self.entries.append(entry | self.drawn[source, sid])
             return
         sprite = Image.fromarray(rgba[y : y + h, x : x + w])
         w, h = [max(1, round(v * self.scale)) for v in (w, h)]
@@ -54,18 +67,9 @@ class Atlas:
         if self.canvas is None:
             self.canvas = np.zeros((4096, 4096, 4), np.uint8)
         self.canvas[self.y : self.y + h, self.x : self.x + w] = np.asarray(sprite)
-        self.entries.append(
-            {
-                "frame": frame,
-                "subject": sid,
-                "page": len(self.pages),
-                "rect": [self.x, self.y, w, h],
-                "offset": [
-                    round((x + offset[0]) * self.scale),
-                    round((y + offset[1]) * self.scale),
-                ],
-            }
-        )
+        place = {"page": len(self.pages), "rect": [self.x, self.y, w, h]}
+        self.drawn[source, sid] = place
+        self.entries.append(entry | place)
         self.width = max(self.width, self.x + w)
         self.row = max(self.row, h)
         self.x += w + 2
@@ -106,7 +110,7 @@ def export(root, settings, subjects, sequence, size, notify, cancel):
                 for sid in subjects:
                     bgra = read(file(root, "painted", i, sid))
                     for atlas in atlases:
-                        atlas.add(j, sid, bgra, offset)
+                        atlas.add(j, sid, bgra, offset, i)
                     canvas.alpha_composite(
                         Image.fromarray(cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGBA)), offset
                     )

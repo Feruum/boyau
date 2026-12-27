@@ -1,8 +1,12 @@
-"""Square Kuwahara strokes, with one tonal mapping per track."""
+"""Dabs, then colour, then surface. One tonal mapping per track."""
+
+from dataclasses import dataclass
+from math import ceil
 
 import cv2
 import numpy as np
 
+from . import brushes, surface
 from .presets import PRESETS
 
 
@@ -75,36 +79,112 @@ def grade(c, settings, bounds):
     return np.clip(lum + (mixed - lum) * settings.saturation, 0, 1)
 
 
-def paint(image, mask, settings, bounds):
+@dataclass
+class Place:
+    """Where and when a frame is painted, so that patterns and strokes follow the hero."""
+
+    phase: int = 0
+    center: tuple = (0, 0)
+    size: float = 0
+    seeds: list | None = None
+    drift: np.ndarray | None = None
+
+
+def inks(settings):
+    """The darkest colour of the palette for lines, the most vivid one for ornament."""
+    colors = settings.palette or PRESETS[settings.style]["palette"]
+    bgr = [tuple(v / 255 for v in bytes.fromhex(c[1:])[::-1]) for c in colors]
+    return min(bgr, key=sum), max(bgr, key=lambda c: max(c) - min(c))
+
+
+def paint(image, mask, settings, bounds, place=None):
+    place = place or Place()
     out = np.zeros((*mask.shape, 4), np.uint8)
     x, y, w, h = cv2.boundingRect(mask)
     if not w:
         return out
     r = settings.dab
     p = 2 * r + 5
-    region = np.s_[max(0, y - p) : y + h + p, max(0, x - p) : x + w + p]
+    scale = max(mask.shape) / 960
+    reach = 3 * scale + 0.25 * r
+    if settings.boil:
+        p += ceil(reach)
+    top, left = max(0, y - p), max(0, x - p)
+    region = np.s_[top : y + h + p, left : x + w + p]
+    image, mask = image[region], mask[region]
+    strokes = None
+    if settings.brush == "strokes":
+        seeds = place.seeds or brushes.seed_grid(out.shape[:2], r)
+        local = [(points - np.float32([left, top]), ids) for points, ids in seeds]
+        color = fill(image.astype(np.float32) / 255, mask.astype(np.float32) / 255)
+        strokes = brushes.strokes(color, r, local)
+    drift = None
+    if settings.ornament and place.drift is not None:
+        drift = cv2.resize(np.float32(place.drift), out.shape[1::-1])[region]
     # Overlapping tiles bound the working set for high-resolution jobs.
     tile = 896
-    halo = 64 + p
-    rows, cols = mask[region].shape
-    for top in range(0, rows, tile):
-        for left in range(0, cols, tile):
-            y0, x0 = max(0, top - halo), max(0, left - halo)
-            window = np.s_[y0 : top + tile + halo, x0 : left + tile + halo]
-            local = _tile(image[region][window], mask[region][window], settings, bounds)
-            out[region][top : top + tile, left : left + tile] = local[
-                top - y0 : top - y0 + tile, left - x0 : left - x0 + tile
+    halo = max(64 + p, 10 * r if settings.brush == "watercolor" else 0)
+    painted = out[region]
+    rows, cols = mask.shape
+    for ty in range(0, rows, tile):
+        for tx in range(0, cols, tile):
+            y0, x0 = max(0, ty - halo), max(0, tx - halo)
+            window = np.s_[y0 : ty + tile + halo, x0 : tx + tile + halo]
+            local = _tile(
+                image[window],
+                mask[window],
+                settings,
+                bounds,
+                strokes and [a[window] for a in strokes],
+                (left + x0 - int(place.center[0]), top + y0 - int(place.center[1])),
+                scale,
+                # The horns must fit a small hero as well as a close-up.
+                min(3, max(0.3, place.size / 300)) if place.size else scale,
+                place.phase,
+                None if drift is None else drift[window],
+            )
+            painted[ty : ty + tile, tx : tx + tile] = local[
+                ty - y0 : ty - y0 + tile, tx - x0 : tx - x0 + tile
             ]
+    if settings.boil:
+        painted[:] = surface.boil(painted.copy(), settings.boil, reach, place.phase)
     return out
 
 
-def _tile(image, mask, settings, bounds):
+def _tile(image, mask, settings, bounds, strokes, offset, scale, motif, phase, drift):
     out = np.zeros((*mask.shape, 4), np.uint8)
     r = settings.dab
     alpha = mask.astype(np.float32) / 255
     color = fill(image.astype(np.float32) / 255, alpha)
-    z = kuwahara(kuwahara(np.dstack([color, alpha]), r), max(1, r - 2))
-    out[:, :, :3] = np.uint8(grade(z[:, :, :3], settings, bounds) * 255 + 0.5)
+    height = None
+    if strokes:
+        z, height = np.dstack([strokes[0], alpha]), strokes[1]
+    elif settings.brush == "classic":
+        z = kuwahara(kuwahara(np.dstack([color, alpha]), r), max(1, r - 2))
+    else:
+        wide = r if settings.brush == "flow" else min(32, round(1.6 * r))
+        z = brushes.flow(np.dstack([color, alpha]), wide)
+    picture = grade(z[:, :, :3], settings, bounds)
+    line, accent = inks(settings)
+    if settings.ornament:
+        picture = surface.ornament(
+            picture, settings.ornament, offset, motif, accent, drift
+        )
+    if settings.brush == "watercolor":
+        picture = brushes.watercolor(picture, alpha, r, offset, 0)
+    if settings.outline:
+        picture = surface.outline(picture, color, alpha, settings.outline, r, line)
+    if settings.texture != "none":
+        picture = surface.texture(
+            picture,
+            settings.texture,
+            settings.texture_amount,
+            offset,
+            scale,
+            phase,
+            height,
+        )
+    out[:, :, :3] = np.uint8(picture * 255 + 0.5)
     # Limit silhouette erosion on toes, horns and feathers.
     a = cv2.GaussianBlur(0.8 * alpha + 0.2 * z[:, :, 3], (5, 5), 0.72)
     out[:, :, 3] = np.uint8(

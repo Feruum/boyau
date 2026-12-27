@@ -49,3 +49,13 @@ Hero clicks (additive)
 - Environment: BOYAU_TRACKER (auto, none, sam2.1-hiera-large, sam2.1-hiera-base-plus), BOYAU_TRACKER_TIMEOUT (seconds
   without progress, default 180).
 - A draft that changes the frames (range, fps, size) clears `points`.
+
+Effects (additive, the defaults leave the classic picture unchanged)
+
+- Settings: `brush` ("classic"|"flow"|"strokes"|"watercolor"), `texture` ("none"|"paper"|"canvas"|"grain"|"impasto"|"felt"),
+  `texture_amount`, `outline`, `steady`, `boil`, `ornament` (0..1), `hold` (1..3, frames per drawing).
+- `PRESETS[name]["look"]`: the effect values recommended for a style. The engine never applies them by itself.
+- `boyau.engine.preview(root, settings, subjects, frame) -> bytes`: one frame as WebP with alpha, changes nothing on disk.
+  It paints the frame alone, so strokes and ornament may lie slightly differently from the finished animation.
+- `hold` changes the export only: entry j of the sequence shows entry j - j % hold, with its offset. Length and fps stay.
+  In the atlas JSON a drawing shown again refers to the same `rect` and `page`.

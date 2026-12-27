@@ -1,5 +1,6 @@
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
@@ -356,3 +357,64 @@ def test_rejected_requests_do_not_scan(app, client, monkeypatch):
     assert client.post("/api/jobs", content=b"valid").status_code == 429
     assert client.put("/api/jobs/missing/mask/1/0").status_code == 404
     assert not scans
+
+
+def test_look(client, monkeypatch, tmp_path):
+    c = client
+    url = draft(c)
+    look = url + "/look"
+    good = {
+        "settings": {"brush": "flow", "texture": "felt", "outline": 0.5, "hold": 2},
+        "subjects": [1],
+        "frame": 4,
+    }
+    r = c.post(look, json=good)
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "image/webp"
+    assert r.content[:4] == b"RIFF" and r.content[8:12] == b"WEBP"
+    assert r.headers["cache-control"] == "private, no-store"
+
+    bad = [
+        {},
+        good | {"path": ".."},
+        good | {"settings": []},
+        good | {"settings": {"fps": 5}},
+        good | {"settings": {"quality": "final"}},
+        good | {"settings": {"brush": "oil"}},
+        good | {"settings": {"hold": 4}},
+        good | {"settings": {"texture_amount": 2}},
+        good | {"settings": {"style": "../x"}},
+    ]
+    bad += [good | {"frame": v} for v in (-1, 5, 1.0, True, None)]
+    bad += [good | {"subjects": v} for v in ([], [2], [1, 1], [True], "1")]
+    for body in bad:
+        assert c.post(look, json=body).status_code == 400, body
+    assert c.post(look, content=b" " * 8193).status_code == 413
+    assert c.post(look, json=good, headers={"x-csrf-token": "x"}).status_code == 403
+
+    monkeypatch.setenv("FAKE_PREVIEW_FAIL", "1")
+    r = c.post(look, json=good)
+    assert r.status_code == 400 and r.json() == {"error": "settings"}
+    monkeypatch.delenv("FAKE_PREVIEW_FAIL")
+
+    (tmp_path / url.split("/")[-1] / "masks/draft/1/00004.png").unlink()
+    r = c.post(look, json=good)
+    assert r.status_code == 404 and r.json() == {"error": "missing"}
+
+    login(c)
+    assert c.post(look, json=good).status_code == 404
+
+
+def test_look_one_at_a_time(client, monkeypatch):
+    url = draft(client)
+    monkeypatch.setenv("FAKE_PREVIEW_DELAY", "1")
+    body = {"subjects": [1], "frame": 0}
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(client.post, url + "/look", json=body)
+        time.sleep(0.4)
+        r = client.post(url + "/look", json=body)
+        assert r.status_code == 429 and r.json() == {"error": "busy_preview"}
+        # The database stays usable while a preview runs.
+        assert client.get(url).status_code == 200
+        assert first.result().status_code == 200
+    assert client.post(url + "/look", json=body).status_code == 200

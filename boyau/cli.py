@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .engine import Cancelled, Engine, EngineError, Settings
 from .presets import PRESETS
+from .settings import BRUSHES, TEXTURES
 
 
 def main(argv=None):
@@ -29,6 +30,13 @@ def main(argv=None):
     run.add_argument("--quality", choices=["draft", "final"])
     run.add_argument("--mode", choices=["loop", "range", "pingpong"])
     run.add_argument("--style", choices=list(PRESETS))
+    run.add_argument(
+        "--look",
+        action="store_true",
+        help="Start from the effects recommended for the style, other options override them",
+    )
+    run.add_argument("--brush", choices=BRUSHES)
+    run.add_argument("--texture", choices=TEXTURES)
     run.add_argument("--palette", nargs="+", metavar="#RRGGBB")
     for name in (
         "start",
@@ -38,14 +46,21 @@ def main(argv=None):
         "saturation",
         "edge",
         "mobile-scale",
+        "texture-amount",
+        "outline",
+        "steady",
+        "boil",
+        "ornament",
     ):
         run.add_argument("--" + name, type=float)
-    for name in ("max-side", "loop-choice", "dab", "webp-quality"):
+    for name in ("max-side", "loop-choice", "dab", "webp-quality", "hold"):
         run.add_argument("--" + name, type=int)
     args = parser.parse_args(argv)
     try:
+        look = PRESETS[args.style or "steppe"]["look"] if args.look else {}
         settings = Settings.from_dict(
-            {
+            look
+            | {
                 k: v
                 for k, v in vars(args).items()
                 if k in Settings.__dataclass_fields__ and v is not None

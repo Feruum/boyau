@@ -140,3 +140,16 @@ job folders for device comparisons because completed frames are cached.
 For CPU containers run `docker compose up --build boyau`. On a host with NVIDIA
 container support and Compose 2.30+ run `docker compose --profile gpu up --build boyau-gpu`
 instead. Both services use the same data volume and port. Run only one.
+
+## Painting algorithms
+
+The effects are our own code written from published methods: anisotropic Kuwahara filtering
+(Kyprianidis et al.), curved brush strokes (Hertzmann), pigment density (Bousseau et al.) and
+XDoG lines (Winnemöller et al.). Parameters and ideas were compared with MIT projects
+[cuneus](https://github.com/altunenes/cuneus), [painty](https://github.com/lindemeier/painty),
+[painterJava](https://github.com/hertzmann/painterJava) and
+[ReEzSynth](https://github.com/FuouM/ReEzSynth). No code was copied.
+
+Reviewed and not used, as of December 2026: MatAnyone 2 (S-Lab License, non-commercial),
+SAM2Matting (CC BY-NC), Sammie-Roto-2 and AniPainter (GPL-3.0). EbSynth-style synthesis needs
+a legal check first: its README points to an Adobe patent on PatchMatch (US 8,861,869).
