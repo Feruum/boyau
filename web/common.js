@@ -53,6 +53,10 @@ export function maskCanvas(img, color) {
   return c
 }
 export const errors = {
+  background: t(
+    'Выберите фото JPEG, PNG или WebP до 12 МБ и 40 Мп.',
+    '12 МБ және 40 Мп дейінгі JPEG, PNG немесе WebP фотосын таңдаңыз.',
+  ),
   no_subject: t(
     'Герой не найден. Выберите отрывок, где он виден целиком.',
     'Кейіпкер табылмады. Ол толық көрінетін үзіндіні таңдаңыз.',

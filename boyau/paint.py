@@ -164,7 +164,12 @@ def _tile(image, mask, settings, bounds, strokes, offset, scale, motif, phase, d
     else:
         wide = r if settings.brush == "flow" else min(32, round(1.6 * r))
         z = brushes.flow(np.dstack([color, alpha]), wide)
-    picture = grade(z[:, :, :3], settings, bounds)
+    # Keep the still's own colours, with slightly softer contrast.
+    picture = (
+        z[:, :, :3] * 0.88 + 0.08
+        if bounds is None
+        else grade(z[:, :, :3], settings, bounds)
+    )
     line, accent = inks(settings)
     if settings.ornament:
         picture = surface.ornament(

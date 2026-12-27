@@ -149,6 +149,10 @@ class Store:
                 * 6
             )
         frames = state["frames"]
+        # Temporary composited RGB sequence, including the ping-pong return.
+        extra = 0
+        if task.get("settings", {}).get("background"):
+            extra = frames["width"] * frames["height"] * (8 * frames["count"] + 4)
         # Masks, RGBA frames and temporary exports, per selected subject.
         return (
             frames["width"]
@@ -156,7 +160,7 @@ class Store:
             * frames["count"]
             * len(task["subjects"])
             * 20
-            + 65536
+            + extra + 65536
         )
 
     def create(self, owner, ip, size):
@@ -280,7 +284,7 @@ class Store:
                 if edited.exists():
                     edited.rename(folder / ("previous-edits-" + secrets.token_hex(8)))
                 for path in folder.iterdir():
-                    if path.name in ("source", "browser.mp4") or path.name.startswith(
+                    if path.name in ("source", "browser.mp4", "background.jpg") or path.name.startswith(
                         "previous-edits-"
                     ):
                         continue

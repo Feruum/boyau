@@ -79,6 +79,7 @@ const downloads = [
   [
     t('Видео', 'Бейне'),
     [
+      ['video.mp4', t('Видео с фоном', 'Аясы бар бейне')],
       [
         'animation.webm',
         t('Видео с прозрачным фоном', 'Аясы мөлдір бейне'),
@@ -164,6 +165,7 @@ export function result({
   file,
   show,
   submit,
+  uploadPhoto,
   view,
   frame,
   handle,
@@ -211,10 +213,25 @@ export function result({
         </div>
         <label><span class="between">${t('До', 'Дейін')}<span>${t('Сравнить', 'Салыстыру')}</span>${t('После', 'Кейін')}</span>
           <input id="split" type="range" min="0" max="100" value="100" aria-label="${t('Сравнение', 'Салыстыру')}"></label>
-        <div class="between"><div class="row">
-          <select id="bg" aria-label="${t('Фон', 'Аясы')}">${options({ grid: t('Прозрачный', 'Мөлдір'), white: t('Белый', 'Ақ'), black: t('Чёрный', 'Қара'), custom: t('Свой фон', 'Өз түсім') }, 'grid')}</select>
-          <input type="color" id="custom" value="#dfd4c0" aria-label="${t('Цвет фона', 'Ая түсі')}"></div>
-          ${button('restyle', t('Изменить стиль', 'Мәнерді өзгерту'))}</div>
+        ${button('restyle', t('Изменить стиль', 'Мәнерді өзгерту'))}
+        <section class="stack" id="scene">
+          <div class="row">
+            <h2>${t('Фон', 'Ая')}</h2>
+            <select id="bg" aria-label="${t('Фон', 'Ая')}">${options({ grid: t('Без фона', 'Аясыз'), custom: t('Цвет', 'Түс'), photo: t('Своё фото', 'Өз фотом') }, 'grid')}</select>
+            <input type="color" id="custom" value="#dfd4c0" aria-label="${t('Цвет фона', 'Ая түсі')}">
+          </div>
+          <div class="stack" id="photoOptions">
+            <small>JPEG, PNG, WebP · 12 МБ · 40 Мп</small>
+            <div class="row">
+              ${button('choosePhoto', t('Выбрать фото', 'Фото таңдау'))}
+              <input type="file" id="photo" accept="image/jpeg,image/png,image/webp" hidden>
+              <small id="photoName"></small>
+            </div>
+            <label class="row"><input type="checkbox" id="paintPhoto">${t('Нарисовать фото кистью', 'Фотоны қылқаламмен салу')}</label>
+          </div>
+          <div id="shading">${slide('shadow', t('Тень', 'Көлеңке'), 0, 1, 0.05, job.settings.shadow ?? 0)}</div>
+          ${button('applyBg', t('Применить фон', 'Аяны қолдану'))}
+        </section>
         </div>
       </div>
       <div class="panel stack" id="markpanel"></div>
@@ -242,18 +259,61 @@ export function result({
     before = $('compare'),
     seek = $('seek'),
     toggle = $('toggle')
-  const bg = $('bg'),
-    custom = $('custom'),
-    background = $('background')
+  const bg = $('bg'), custom = $('custom'), photo = $('photo'),
+    shadow = $('shadow'), apply = $('applyBg'), surface = $('surface')
+  const saved = job.settings.background
+  bg.value = saved === 'photo' ? 'photo' : saved ? 'custom' : 'grid'
+  if (bg.value === 'custom') custom.value = saved
+  $('paintPhoto').checked = job.settings.background_paint ?? true
+  let local
+  function scene() {
+    const transparent = bg.value === 'grid', own = bg.value === 'photo'
+    custom.hidden = bg.value !== 'custom'
+    $('photoOptions').hidden = !own
+    $('shading').hidden = transparent
+    apply.disabled = own && !local && saved !== 'photo'
+    $('background').classList.toggle('checker', transparent)
+    const src = local || (saved === 'photo' && file('backdrop'))
+    surface.style.background = own && src ? `url("${src}") center / cover` :
+      bg.value === 'custom' ? custom.value : ''
+  }
+  custom.oninput = scene
   bg.onchange = () => {
-    background.classList.toggle('checker', bg.value === 'grid')
-    background.style.backgroundColor =
-      bg.value === 'grid' ? '' : bg.value === 'custom' ? custom.value : bg.value
+    scene()
+    draw().catch(handle)
   }
-  custom.oninput = () => {
-    bg.value = 'custom'
-    bg.onchange()
+  $('choosePhoto').onclick = () => photo.click()
+  photo.onchange = () => {
+    if (local) URL.revokeObjectURL(local)
+    local = undefined
+    const blob = photo.files[0]
+    if (blob?.size > 12 * 1024 ** 2) {
+      photo.value = ''
+      handle(new Error('background'))
+    } else if (blob) local = URL.createObjectURL(blob)
+    $('photoName').textContent = local ? blob.name : ''
+    scene()
   }
+  signal.addEventListener('abort', () => { if (local) URL.revokeObjectURL(local) })
+  shadow.oninput = () => {
+    $('shadowOut').value = shadow.value
+    draw().catch(handle)
+  }
+  apply.onclick = async () => {
+    const background = bg.value === 'custom' ? custom.value : bg.value === 'photo' ? 'photo' : null
+    const settings = { background, background_paint: $('paintPhoto').checked, shadow: +shadow.value }
+    pause()
+    apply.disabled = true
+    try {
+      if (background === 'photo' && local) await uploadPhoto(photo.files[0])
+      if (!signal.aborted) await submit({ op: 'repaint', settings })
+    } catch (e) {
+      handle(e)
+    } finally {
+      if (!signal.aborted) scene()
+    }
+  }
+  scene()
   function split() {
     const pos = +$('split').value
     $('split').setAttribute('aria-valuetext',
@@ -284,6 +344,29 @@ export function result({
     playing = false
     toggle.textContent = t('Пуск', 'Ойнату')
     clearTimeout(timer)
+  }
+  // Preview the compressed strip of alpha under the feet at display scale.
+  const footprints = new Map()
+  function shade(ctx, at) {
+    if (!+shadow.value || bg.value === 'grid') return
+    const w = after.width, h = after.height
+    if (!footprints.has(at)) {
+      const pixels = ctx.getImageData(0, 0, w, h).data
+      let top = 0, bottom = w * h
+      while (top < bottom && !pixels[top * 4 + 3]) top++
+      while (bottom > top && !pixels[bottom * 4 - 1]) bottom--
+      footprints.set(at, [Math.floor(top / w), Math.ceil(bottom / w)])
+    }
+    const [top, bottom] = footprints.get(at)
+    if (bottom <= top || bottom === h) return
+    const depth = Math.max(2, Math.floor((bottom - top) / 10))
+    const strip = Math.max(1, Math.floor(depth / 3))
+    ctx.save()
+    ctx.globalCompositeOperation = 'destination-over'
+    ctx.globalAlpha = 0.55 * shadow.value
+    ctx.filter = `brightness(0) blur(${depth / 6}px)`
+    ctx.drawImage(after, 0, bottom - depth, w, depth, 0, bottom - strip / 2, w, strip)
+    ctx.restore()
   }
   async function draw() {
     const v = ++version,
@@ -322,6 +405,7 @@ export function result({
       ctx.clearRect(0, 0, after.width, after.height)
     }
     for (const paint of layers) ctx.drawImage(paint, dx, dy)
+    shade(ctx, at)
     const original = before.getContext('2d')
     original.clearRect(0, 0, before.width, before.height)
     original.drawImage(orig, dx, dy)

@@ -5,9 +5,11 @@ import json
 import sys
 from pathlib import Path
 
+from .background import normalize
 from .engine import Cancelled, Engine, EngineError, Settings
 from .presets import PRESETS
 from .settings import BRUSHES, TEXTURES
+from .storage import atomic
 
 
 def main(argv=None):
@@ -35,6 +37,8 @@ def main(argv=None):
         action="store_true",
         help="Start from the effects recommended for the style, other options override them",
     )
+    run.add_argument("--background", metavar="#RRGGBB|PHOTO")
+    run.add_argument("--background-paint", action=argparse.BooleanOptionalAction)
     run.add_argument("--brush", choices=BRUSHES)
     run.add_argument("--texture", choices=TEXTURES)
     run.add_argument("--palette", nargs="+", metavar="#RRGGBB")
@@ -51,11 +55,16 @@ def main(argv=None):
         "steady",
         "boil",
         "ornament",
+        "shadow",
     ):
         run.add_argument("--" + name, type=float)
     for name in ("max-side", "loop-choice", "dab", "webp-quality", "hold"):
         run.add_argument("--" + name, type=int)
     args = parser.parse_args(argv)
+    photo = None
+    if args.background is not None and not args.background.startswith("#"):
+        photo = Path(args.background)
+        args.background = "photo"
     try:
         look = PRESETS[args.style or "steppe"]["look"] if args.look else {}
         settings = Settings.from_dict(
@@ -79,6 +88,8 @@ def main(argv=None):
 
     try:
         engine = Engine(args.out, settings, progress)
+        if photo is not None:
+            atomic(args.out / "background.jpg", normalize(photo))
         state = engine.draft(args.video)
         if not args.draft_only:
             hero = max(

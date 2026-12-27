@@ -714,6 +714,17 @@ canvas.marking {
 h1:focus {
   outline: none;
 }
+#scene,
+#photoOptions {
+  gap: 10px;
+}
+#scene {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+#photoName {
+  overflow-wrap: anywhere;
+}
 #bg {
   width: auto;
 }
