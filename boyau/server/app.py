@@ -28,7 +28,7 @@ MAX_POINTS = 200
 # What the one-frame preview may change: nothing that needs new frames or masks.
 LOOK_KEYS = frozenset(
     "style palette dab contrast saturation edge brush texture texture_amount "
-    "outline ornament steady boil hold".split()
+    "outline ornament steady boil light hold".split()
 )
 CSP = (
     "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "

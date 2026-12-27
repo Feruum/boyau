@@ -30,6 +30,7 @@ class Settings:
     hold: int = 1
     boil: float = 0.0
     ornament: float = 0.0
+    light: float = 0.0
     mobile_scale: float = 0.5
     webp_quality: int = 82
     background: str | None = None
@@ -53,6 +54,7 @@ class Settings:
             ("steady", 0, 1, False),
             ("hold", 1, 3, True),
             ("boil", 0, 1, False),
+            ("light", 0, 1, False),
             ("ornament", 0, 1, False),
             ("mobile_scale", 0.01, 1, False),
             ("webp_quality", 1, 100, True),

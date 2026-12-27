@@ -13,9 +13,28 @@ from .presets import PRESETS
 def levels(hist):
     cdf = hist.cumsum()
     if not cdf[-1]:
-        return [0, 255]
+        return [0, 255, 128]
     lo, hi = np.searchsorted(cdf, cdf[-1] * np.array([0.02, 0.98]))
-    return [int(min(lo, hi - 36).clip(0)), int(max(hi, lo + 36).clip(max=255))]
+    middle = int(np.searchsorted(cdf, cdf[-1] / 2))
+    return [
+        int(min(lo, hi - 36).clip(0)),
+        int(max(hi, lo + 36).clip(max=255)),
+        middle,
+    ]
+
+
+def tone(l, lo, hi):
+    x = np.clip((l * 255 - lo) / max(1, hi - lo), 0, 1)
+    return 0.68 * x**0.81 + 0.32 * l
+
+
+def lift(x, settings, bounds):
+    """Open up a hero filmed against the light: its usual tone goes to the middle."""
+    usual = float(tone(np.float32(bounds[2] / 255), *bounds[:2]))
+    if not 0 < usual < 0.5:
+        return x
+    curve = max(0.35, np.log(0.5) / np.log(usual))
+    return np.clip(x, 0, 1) ** float(1 + (curve - 1) * settings.light)
 
 
 def fill(image, alpha):
@@ -57,9 +76,10 @@ def kuwahara(image, r):
 
 def grade(c, settings, bounds):
     l = cv2.cvtColor(c, cv2.COLOR_BGR2GRAY)
-    lo, hi = bounds
-    x = np.clip((l * 255 - lo) / max(1, hi - lo), 0, 1)
-    x = np.clip((0.68 * x**0.81 + 0.32 * l - 0.5) * settings.contrast + 0.5, 0, 1)
+    x = tone(l, *bounds[:2])
+    if settings.light and len(bounds) > 2:
+        x = lift(x, settings, bounds)
+    x = np.clip((x - 0.5) * settings.contrast + 0.5, 0, 1)
     colors = settings.palette or PRESETS[settings.style]["palette"]
     lut = np.array([list(bytes.fromhex(v[1:]))[::-1] for v in colors], np.float32) / 255
     step = x * (len(lut) - 1)

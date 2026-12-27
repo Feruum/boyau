@@ -69,7 +69,7 @@ Hero clicks (additive)
 Effects (additive, the defaults leave the classic picture unchanged)
 
 - Settings: `brush` ("classic"|"flow"|"strokes"|"watercolor"), `texture` ("none"|"paper"|"canvas"|"grain"|"impasto"|"felt"),
-  `texture_amount`, `outline`, `steady`, `boil`, `ornament` (0..1), `hold` (1..3, frames per drawing).
+  `texture_amount`, `outline`, `steady`, `boil`, `ornament`, `light` (0..1), `hold` (1..3, frames per drawing).
 - `PRESETS[name]["look"]`: the effect values recommended for a style. The engine never applies them by itself.
 - `boyau.engine.preview(root, settings, subjects, frame) -> bytes`: one frame as WebP with alpha, changes nothing on disk.
   It paints the frame alone, so strokes and ornament may lie slightly differently from the finished animation.

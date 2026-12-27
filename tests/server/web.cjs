@@ -6,7 +6,7 @@ const { chromium } = require('playwright')
 // Effect settings of a job made before they existed.
 const plain = {
   brush: 'classic', texture: 'none', texture_amount: 0.5, outline: 0,
-  ornament: 0, steady: 0, boil: 0, hold: 1,
+  ornament: 0, steady: 0, boil: 0, light: 0, hold: 1,
 }
 const effectsOf = (body) =>
   Object.fromEntries(Object.keys(plain).map((k) => [k, body.settings[k]]))
@@ -19,7 +19,7 @@ async function checkStyle(browser, lang, width) {
   page.on('pageerror', (e) => errors.push(e.message))
   const look = {
     brush: 'watercolor', texture: 'paper', texture_amount: 0.5, outline: 0.8,
-    ornament: 0.6, steady: 0.6, boil: 0.35, hold: 2,
+    ornament: 0.6, steady: 0.6, boil: 0.35, light: 0.8, hold: 2,
   }
   const presets = {
     steppe: { ru: 'Степь', kk: 'Дала', palette: ['#201a37', '#ae7958', '#fff1cb'] },

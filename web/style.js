@@ -229,6 +229,7 @@ export function style({
     saturation: controls.saturation,
     edge: controls.edge,
     steady: [t('Стабильность мазков', 'Жағындылардың тұрақтылығы'), 0, 1, 0.05],
+    light: [t('Осветлить тёмного героя', 'Күңгірт кейіпкерді ашықтау'), 0, 1, 0.05],
     boil: [t('Дрожание линии', 'Сызықтың дірілі'), 0, 1, 0.05],
   }
   const lines = {
@@ -533,6 +534,7 @@ const effects = {
   ornament: 0,
   steady: 0,
   boil: 0,
+  light: 0,
   hold: 1,
 }
 export const modes = {

@@ -35,6 +35,7 @@ EFFECTS = (
     "outline",
     "steady",
     "boil",
+    "light",
     "ornament",
 )
 STAGES = ("extract", "draft", "subjects", "final", "check", "loop", "paint", "export")
@@ -87,7 +88,7 @@ def preview(root, settings, subjects, frame):
     canvas = None
     for sid in subjects:
         levels = known.get(str(sid))
-        if not levels:
+        if not levels or len(levels) < 3:
             # Before processing there are only draft masks: a few frames are enough.
             hist = np.zeros(256)
             for i in {round(k * (n - 1) / 7) for k in range(8)}:
@@ -959,6 +960,17 @@ class Engine:
             edit = self.path("masks/edited", i, sid)
             mask = read(edit) if edit.exists() else self.mask("final", i, sid)
             return draw(clip, i, sid, mask, cfg, self.cache["levels"][str(sid)])
+
+        # Jobs analysed before the light control lack the usual tone of the hero.
+        for sid in ids if cfg.light and todo else ():
+            if len(self.cache["levels"][str(sid)]) < 3:
+                hist = np.zeros(256)
+                for i in range(self.n):
+                    self.guard()
+                    gray = cv2.cvtColor(self.image(i), cv2.COLOR_BGR2GRAY)
+                    inner = np.uint8(self.mask("final", i, sid) > 180)
+                    hist += cv2.calcHist([gray], [0], inner, [256], [0, 256]).ravel()
+                self.cache["levels"][str(sid)] = paint.levels(hist)
 
         # The classic filter is quick and uses every core by itself.
         large = self.data["frames"]["width"] * self.data["frames"]["height"] > 2_500_000
