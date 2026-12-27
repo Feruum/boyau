@@ -5,10 +5,11 @@ import json
 import sys
 from pathlib import Path
 
+from . import sound
 from .background import normalize
 from .engine import Cancelled, Engine, EngineError, Settings
 from .presets import PRESETS
-from .settings import BRUSHES, TEXTURES
+from .settings import ASPECTS, BRUSHES, TEXTURES
 from .storage import atomic
 
 
@@ -37,6 +38,9 @@ def main(argv=None):
         action="store_true",
         help="Start from the effects recommended for the style, other options override them",
     )
+    run.add_argument("--aspect", choices=ASPECTS)
+    run.add_argument("--repeat", type=int)
+    run.add_argument("--sound", metavar="none|source|PATH", default="none")
     run.add_argument("--background", metavar="#RRGGBB|PHOTO")
     run.add_argument("--background-paint", action=argparse.BooleanOptionalAction)
     run.add_argument("--brush", choices=BRUSHES)
@@ -63,6 +67,10 @@ def main(argv=None):
     for name in ("max-side", "loop-choice", "dab", "webp-quality", "hold", "herd"):
         run.add_argument("--" + name, type=int)
     args = parser.parse_args(argv)
+    audio = None
+    if args.sound not in ("none", "source"):
+        audio = Path(args.sound)
+        args.sound = "file"
     photo = None
     if args.background is not None and not args.background.startswith("#"):
         photo = Path(args.background)
@@ -92,6 +100,8 @@ def main(argv=None):
         engine = Engine(args.out, settings, progress)
         if photo is not None:
             atomic(args.out / "background.jpg", normalize(photo))
+        if audio is not None:
+            atomic(args.out / "sound.m4a", sound.normalize(audio, args.out))
         state = engine.draft(args.video)
         if not args.draft_only:
             hero = max(

@@ -7,6 +7,8 @@ import subprocess
 from fractions import Fraction
 from pathlib import Path
 
+AUDIO_CODECS = ("aac,mp3,mp3float,vorbis,opus,flac,pcm_u8,pcm_s16le,pcm_s24le,"
+          "pcm_s32le,pcm_f32le,pcm_f64le")
 FORMATS = "mov,matroska,webm,avi"
 CODECS = "h264,hevc,vp8,vp9,av1,libdav1d,mpeg4,mjpeg,prores"
 
@@ -73,7 +75,7 @@ def source(video):
         "-format_whitelist",
         FORMATS,
         "-codec_whitelist",
-        CODECS,
+        CODECS + "," + AUDIO_CODECS,
         "-threads",
         "2",
         "-max_pixels",

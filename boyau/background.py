@@ -71,9 +71,12 @@ def signature(root, cfg):
     return key(["photo-v1", digest(source), brush])
 
 
-def backdrop(root, cfg, size, sig):
+def backdrop(root, cfg, size, sig, scale=1):
     if cfg.background != "photo":
         return Image.new("RGB", size, cfg.background)
+    dab = max(1, min(32, round(cfg.dab * scale)))
+    if cfg.aspect:
+        sig = key([sig, size, dab])
     cache = root / "backdrop.png"
     if cache.exists():
         with Image.open(cache) as previous:
@@ -84,7 +87,7 @@ def backdrop(root, cfg, size, sig):
     if cfg.background_paint:
         bgr = cv2.cvtColor(np.asarray(picture), cv2.COLOR_RGB2BGR)
         mask = np.full(bgr.shape[:2], 255, np.uint8)
-        brush = Settings(brush=cfg.brush, dab=cfg.dab)
+        brush = Settings(brush=cfg.brush, dab=dab)
         painted = paint.paint(bgr, mask, brush, None)
         blurred = cv2.GaussianBlur(painted, (0, 0), max(0.8, max(size) / 800))
         picture = Image.fromarray(cv2.cvtColor(blurred, cv2.COLOR_BGRA2RGB))
@@ -116,13 +119,26 @@ def cast(picture, alpha, shadow, offset=None):
         )
 
 
-def composite(base, frame, shadow, layers=None):
+def composite(base, frame, shadow, layers=None, framing=None):
     picture = base.copy()
+    origin = (0, 0)
+    if framing:
+        box, dims, origin, scale = framing
+        frame = frame.crop(box).resize(dims, Image.Resampling.LANCZOS)
     alpha = frame.getchannel("A")
     if shadow and layers is not None:
         for sprite, pos in layers:
-            cast(picture, sprite.getchannel("A"), shadow, pos)
+            mask = sprite.getchannel("A")
+            if framing:
+                pos = tuple(
+                    o + round((p - b) * scale) for o, p, b in zip(origin, pos, box)
+                )
+                mask = mask.resize(
+                    tuple(max(1, round(d * scale)) for d in mask.size),
+                    Image.Resampling.LANCZOS,
+                )
+            cast(picture, mask, shadow, pos)
     elif shadow:
-        cast(picture, alpha, shadow)
-    picture.paste(frame, mask=alpha)
+        cast(picture, alpha, shadow, origin if framing else None)
+    picture.paste(frame, origin, mask=alpha)
     return picture

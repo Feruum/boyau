@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ..herd import bounds
+from ..settings import ASPECTS
 
 
 @dataclass(frozen=True)
@@ -154,18 +155,24 @@ class Store:
         # Temporary composited RGB sequence, including the ping-pong return.
         extra = 0
         cfg = task.get("settings", {})
+        count = frames["count"] * (2 if cfg.get("mode") == "pingpong" else 1)
         if cfg.get("herd", 1) > 1:
             # Reserve both the RGBA sequence and ZIP, plus RGB staging.
             mode = cfg.get("mode", "loop")
-            count = frames["count"] * (2 if mode == "pingpong" else 1)
             # Before tracking, allow a full frame of drift across a loop.
             pad = 2 if mode == "loop" else 1
             size = frames["width"] * pad, frames["height"] * pad
             w, h, *_ = bounds(cfg["herd"], cfg.get("herd_spread", .5), size, *size)
             pixels = min(4096, math.ceil(w) + 10) * min(4096, math.ceil(h) + 10)
-            extra = pixels * (count * (12 if cfg.get("background") else 8) + 4)
-        elif cfg.get("background"):
+            extra = pixels * (count * 8 + 4)
+            if cfg.get("background") and not cfg.get("aspect"):
+                extra += pixels * count * 4
+        elif cfg.get("background") and not cfg.get("aspect"):
             extra = frames["width"] * frames["height"] * (8 * frames["count"] + 4)
+        if cfg.get("background") and cfg.get("aspect"):
+            extra += math.prod(ASPECTS[cfg["aspect"]]) * 4 * (count + 1)
+        if cfg.get("background") and cfg.get("sound", "none") != "none":
+            extra += 24 * 1024**2
         # Masks, RGBA frames and temporary exports, per selected subject.
         return (
             frames["width"]
@@ -297,7 +304,7 @@ class Store:
                 if edited.exists():
                     edited.rename(folder / ("previous-edits-" + secrets.token_hex(8)))
                 for path in folder.iterdir():
-                    if path.name in ("source", "browser.mp4", "background.jpg") or path.name.startswith(
+                    if path.name in ("source", "browser.mp4", "background.jpg", "sound.m4a") or path.name.startswith(
                         "previous-edits-"
                     ):
                         continue

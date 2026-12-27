@@ -65,6 +65,7 @@ def test_isolation_csrf(client):
         ("get", "/file/source/0"),
         ("put", "/mask/1/0"),
         ("put", "/background"),
+        ("put", "/sound"),
     ]:
         assert c.request(method, url + suffix).status_code == 404
     c.cookies.clear()
@@ -506,3 +507,39 @@ def test_herd(client, app):
         return space(task | {"subjects": [1], "settings": settings}, job["state"], job["info"])
 
     assert needed(result["settings"]) > needed(job["settings"] | {"background": "#123456"})
+
+
+def test_sound(client, app, tmp_path):
+    import wave
+    from io import BytesIO
+
+    url = draft(client)
+    endpoint = url + "/sound"
+    body = {"op": "finish", "subjects": [1], "settings": {
+        "background": "#123456", "aspect": "1:1", "sound": "file", "repeat": 3}}
+    assert client.post(url, json=body).status_code == 400
+    assert client.put(endpoint, content=b"x", headers={"x-csrf-token": ""}).status_code == 403
+    assert client.put(endpoint, content=b"x", headers={
+        "content-length": str(20 * 1024**2 + 1)}).status_code == 413
+    folder = tmp_path / url.split("/")[-1]
+    path = folder / "sound.m4a"
+    data = BytesIO()
+    with wave.open(data, "wb") as wav:
+        wav.setparams((1, 1, 8000, 0, "NONE", ""))
+        wav.writeframes(b"\x80" * 8000)
+    assert client.put(endpoint, content=data.getvalue()).is_success
+    previous = path.read_bytes()
+    assert b"ftyp" in previous
+    for bad in (b"#EXTM3U\nfile:///etc/passwd", b"invalid"):
+        assert client.put(endpoint, content=bad).status_code == 400
+        assert path.read_bytes() == previous
+    store = app.state.store
+    with store.db() as db:
+        assert db.execute("SELECT reserved FROM jobs").fetchone()[0] == store.size(folder)
+    budget = store.limits
+    store.limits = replace(budget, disk=store.size(folder) + 1)
+    assert client.put(endpoint, content=previous).status_code == 507
+    store.limits = budget
+    assert client.post(url, json=body).is_success
+    assert client.put(endpoint, content=previous).status_code == 409
+    assert wait(client, url, "done")["settings"]["sound"] == "file"

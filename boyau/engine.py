@@ -321,6 +321,11 @@ class Engine:
         sig = self.cache.get("extract")
         start = time.monotonic()
         self.extract(Path(video))
+        # Server jobs carry their own source. CLI jobs reference the input in place.
+        if Path(video).resolve() != (self.root / "source").resolve():
+            self.cache["video"] = str(Path(video).resolve())
+        else:
+            self.cache.pop("video", None)
         if self.cache["extract"] != sig:
             self.data.setdefault("timing", {})["extract"] = round(
                 time.monotonic() - start, 2
@@ -1018,7 +1023,7 @@ class Engine:
         sequence = loops.sequence(
             self.n, cfg.mode, ranked, choice, self.cache["centers"], cfg.hold
         )
-        warnings = [w for w in self.data["warnings"] if w != "no_good_loop"]
+        warnings = [w for w in self.data["warnings"] if w not in ("no_good_loop", "no_audio")]
         if cfg.mode == "loop" and not ranked:
             warnings.append("no_good_loop")
         base = key(
@@ -1028,6 +1033,17 @@ class Engine:
         )
         bg = signature(self.root, cfg)
         export_sig = key([base, bg, cfg.shadow]) if bg else base
+        source = Path(self.cache.get("video", self.root / "source"))
+        if bg and (cfg.aspect or cfg.repeat != 1 or cfg.sound != "none"):
+            audio = None
+            if cfg.sound != "none":
+                track = self.root / "sound.m4a" if cfg.sound == "file" else source
+                if not track.is_file():
+                    raise EngineError("sound", "Missing audio input.")
+                audio = digest(track)
+            if cfg.sound == "source":
+                audio = [audio, cfg.start, cfg.end, self.data["shot"]["start"], sequence[0][0]]
+            export_sig = key([export_sig, cfg.aspect, cfg.repeat, cfg.sound, audio])
         previous = self.cache.get("export")
         reuse = None
         if previous and self.cache.get("transparent", previous) == base:
@@ -1052,6 +1068,8 @@ class Engine:
                     self.cancelled,
                     bg,
                     reuse,
+                    source,
+                    warnings,
                 )
             self.cache["transparent"] = base
             self.commit(

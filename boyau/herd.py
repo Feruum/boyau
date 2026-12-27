@@ -113,3 +113,37 @@ def layers(root, subjects, sequence, size, copies, hold):
             yield sprite, pos
 
     return frame
+
+
+def framing(meta, size):
+    """All poses of every copy occur once per cycle, regardless of phase."""
+    boxes = []
+    for copy in meta.get("copies", [{"offset": (0, 0), "scale": 1}]):
+        u, v = copy["offset"]
+        s = copy["scale"]
+        for sprite in meta["sprites"]:
+            x, y = sprite["offset"]
+            w, h = sprite["rect"][2:]
+            x, y = u + round(x * s), v + round(y * s)
+            boxes.append((x, y, x + max(1, round(w * s)), y + max(1, round(h * s))))
+    if not boxes:
+        boxes.append((0, 0, meta["width"], meta["height"]))
+    left, top, right, bottom = (
+        fn(values) for fn, values in zip((min, min, max, max), zip(*boxes))
+    )
+    # Different subjects may share one rounded sprite in the composite.
+    box = left - 2, top - 2, right + 2, bottom + 2
+    w, h = size
+    portrait = w < h
+    ground = 0.78 if portrait else 0.86
+    scale = min(
+        2,
+        w * (0.82 if portrait else 0.91) / (right - left + 4),
+        h * (ground - 0.06) / (bottom - top + 4),
+    )
+    dims = tuple(max(1, round(d * scale)) for d in (right - left + 4, bottom - top + 4))
+    pos = (
+        round(w * (0.46 if portrait else 0.5) - dims[0] / 2),
+        round(h * ground) - dims[1],
+    )
+    return box, dims, pos, scale

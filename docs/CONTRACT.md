@@ -100,3 +100,19 @@ Herd (additive, the default 1 leaves every export unchanged)
   number of entries rounded up to a multiple of `hold`. A sprite goes to offset + sprite.offset * scale, resized by
   scale, its colours moved toward white by fade.
 - `GET /api/jobs/{id}/file/playback/{index}`: the exported WebM or MP4 with a video content type, for the page player.
+
+## Social video
+
+Only with a background, these settings affect video.mp4. Defaults preserve the export key and bytes.
+
+- `aspect` defaults to null (existing canvas). "9:16", "1:1" and "16:9" produce
+  1080×1920, 1080×1080 and 1920×1080. One transform fits the union of visible
+  poses, at most 2×. The photo covers the output independently.
+- `repeat` is an integer from 1 (default) to 20. Repeated playback stops at 60 s.
+- `sound` is "none" (default), "source" or "file". Source starts at
+  start + (shot.start + first exported frame) / fps and loops the forward excerpt.
+  Missing source audio gives a silent MP4 and warning `no_audio`. File playback
+  starts at zero. Audio loops to fit, fading over the final 0.3 s (AAC stereo, 48 kHz, 160 kb/s).
+- PUT raw MP3, M4A/AAC, WAV, Ogg/Opus or FLAC to `/api/jobs/{id}/sound`
+  (20 MiB, 600 s, same session, CSRF and idle rules as background).
+  Stores audio alone in sound.m4a. Follow with POST repaint and `sound: "file"`.

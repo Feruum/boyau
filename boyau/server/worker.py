@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 
+from ..media import AUDIO_CODECS, CODECS
 from .store import Limits, Problem, Store
 
 
@@ -38,7 +39,7 @@ def make_proxy(folder, limit):
         "-format_whitelist",
         "mov,matroska,webm,avi",
         "-codec_whitelist",
-        "h264,hevc,vp8,vp9,av1,libdav1d,mpeg4,mjpeg,prores",
+        CODECS + "," + AUDIO_CODECS,
         "-threads",
         "2",
         "-max_pixels",

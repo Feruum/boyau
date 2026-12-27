@@ -3,6 +3,7 @@ from dataclasses import asdict, dataclass
 
 from .presets import PRESETS
 
+ASPECTS = {"9:16": (1080, 1920), "1:1": (1080, 1080), "16:9": (1920, 1080)}
 BRUSHES = ("classic", "flow", "strokes", "watercolor")
 TEXTURES = ("none", "paper", "canvas", "grain", "impasto", "felt")
 
@@ -38,6 +39,9 @@ class Settings:
     shadow: float = 0.0
     herd: int = 1
     herd_spread: float = 0.5
+    aspect: str | None = None
+    repeat: int = 1
+    sound: str = "none"
 
     def __post_init__(self):
         for key, low, high, integer in (
@@ -53,6 +57,7 @@ class Settings:
             ("texture_amount", 0, 1, False),
             ("shadow", 0, 1, False),
             ("herd", 1, 12, True),
+            ("repeat", 1, 20, True),
             ("herd_spread", 0, 1, False),
             ("outline", 0, 1, False),
             ("steady", 0, 1, False),
@@ -89,6 +94,10 @@ class Settings:
             or not re.fullmatch(r"photo|#[0-9a-fA-F]{6}", self.background)
         ):
             raise ValueError("background")
+        if self.aspect is not None and self.aspect not in tuple(ASPECTS):
+            raise ValueError("aspect")
+        if self.sound not in ("none", "source", "file"):
+            raise ValueError("sound")
         p = self.palette
         if p is not None and (
             not isinstance(p, list)

@@ -53,6 +53,10 @@ export function maskCanvas(img, color) {
   return c
 }
 export const errors = {
+  sound: t(
+    'Выберите аудиофайл до 20 МБ и 10 минут.',
+    '20 МБ және 10 минутқа дейінгі аудиофайлды таңдаңыз.',
+  ),
   background: t(
     'Выберите фото JPEG, PNG или WebP до 12 МБ и 40 Мп.',
     '12 МБ және 40 Мп дейінгі JPEG, PNG немесе WebP фотосын таңдаңыз.',

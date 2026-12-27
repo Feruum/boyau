@@ -10,9 +10,10 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from . import herd
+from . import herd, sound
 from .background import backdrop, composite, signature
 from .media import EngineError, run
+from .settings import ASPECTS
 from .storage import file, load, read, save
 
 
@@ -104,7 +105,8 @@ def encoder(settings):
 
 
 def export(
-    root, settings, subjects, sequence, size, notify, cancel, sig=None, reuse=None
+    root, settings, subjects, sequence, size, notify, cancel, sig=None, reuse=None,
+    source=None, warnings=None
 ):
     # The PNG archive already includes every subject, loop translation and hold.
     if sig is None:
@@ -124,7 +126,14 @@ def export(
     archive = next(item for item in items if item["kind"] == "zip")
     w, h = archive["width"], archive["height"]
     w, h = w + w % 2, h + h % 2
-    base = backdrop(root, settings, (w, h), sig)
+    framing = None
+    if settings.aspect:
+        w, h = ASPECTS[settings.aspect]
+        framing = herd.framing(load(root / "export/desktop.json"), (w, h))
+    base = backdrop(root, settings, (w, h), sig, framing[3] if framing else 1)
+    mux = settings.repeat > 1 or settings.sound != "none" or (
+        settings.aspect and len(sequence) > 60 * settings.fps
+    )
     shadows = None
     if settings.herd > 1 and settings.shadow:
         copies = load(root / "export/desktop.json")["copies"]
@@ -136,7 +145,7 @@ def export(
                 name = f"{i:05d}.png"
                 with frames.open(name) as src, Image.open(src) as frame:
                     picture = composite(
-                        base, frame, settings.shadow, shadows(i) if shadows else None
+                        base, frame, settings.shadow, shadows(i) if shadows else None, framing
                     )
                     picture.save(folder / name, compress_level=1)
                 notify(first + i + 1, total)
@@ -153,12 +162,27 @@ def export(
                 "18",
                 "-movflags",
                 "+faststart",
-                dest.name,
+                # No reordered timestamps at stream-copy seams or the 60 s cut.
+                *(["-bf", "0", "cycle.mp4"] if mux else [dest.name]),
             ],
             folder,
             300,
             cancel,
         )
+        if mux:
+            shot = load(root / "state.json", {}).get("shot", {})
+            start = settings.start + (shot.get("start", 0) + sequence[0][0]) / settings.fps
+            forward = len(sequence)
+            if settings.mode == "pingpong":
+                forward = max(i for i, _, _ in sequence) + 1
+                if "end" in shot:
+                    forward = shot["end"] - shot["start"]
+            missing = sound.mux(
+                folder, settings, len(sequence), source or root / "source",
+                start, forward / settings.fps, cancel
+            )
+            if missing and warnings is not None:
+                warnings.append("no_audio")
         (folder / dest.name).replace(dest)
     notify(total, total)
     return [

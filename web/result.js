@@ -165,14 +165,15 @@ export function result({
   file,
   show,
   submit,
-  uploadPhoto,
+  uploadAsset,
   view,
   frame,
   handle,
 }) {
   const { exports: files, frames, loops, checks } = job.state
   const { selected } = job
-  const group = job.settings.herd > 1
+  const { aspect, repeat = 1, sound = 'none', background: saved } = job.settings
+  const movieView = job.settings.herd > 1 || (saved && (aspect || repeat > 1 || sound !== 'none'))
   const flagged = checks.filter((v) => v.flagged)
   const choice = job.settings.loop_choice,
     mode = job.settings.mode
@@ -202,18 +203,18 @@ export function result({
         </div>
         <div class="stack" id="viewer">
         <div class="stage checker" id="background">
-          ${group ? '<video id="herdVideo" muted playsinline loop controls></video>' : ''}
-          <div id="surface" ${group ? 'hidden' : ''}>
+          ${movieView ? '<video id="herdVideo" muted playsinline loop controls></video>' : ''}
+          <div id="surface" ${movieView ? 'hidden' : ''}>
             <canvas id="after"></canvas><canvas id="compare"></canvas><i id="divider"></i>
           </div>
         </div>
-        <div class="player" ${group ? "hidden" : ""}>
+        <div class="player" ${movieView ? "hidden" : ""}>
           ${button('toggle', t('Пуск', 'Ойнату'))}
           <input id="seek" aria-label="${t('Позиция', 'Орны')}" type="range" min="0" max="${order.length - 1}" value="0">
           <output id="num"></output>
           <select id="speed" aria-label="${t('Скорость', 'Жылдамдық')}">${options({ '.25': '0.25×', '.5': '0.5×', 1: '1×', 1.5: '1.5×', 2: '2×' }, 1)}</select>
         </div>
-        <label ${group ? "hidden" : ""}><span class="between">${t('До', 'Дейін')}<span>${t('Сравнить', 'Салыстыру')}</span>${t('После', 'Кейін')}</span>
+        <label ${movieView ? "hidden" : ""}><span class="between">${t('До', 'Дейін')}<span>${t('Сравнить', 'Салыстыру')}</span>${t('После', 'Кейін')}</span>
           <input id="split" type="range" min="0" max="100" value="100" aria-label="${t('Сравнение', 'Салыстыру')}"></label>
         ${button('restyle', t('Изменить стиль', 'Мәнерді өзгерту'))}
         <section class="stack" id="scene">
@@ -235,7 +236,24 @@ export function result({
           <h2>${t('Стадо', 'Табын')}</h2>
           ${slide('herd', t('Число героев', 'Кейіпкерлер саны'), 1, 12, 1, job.settings.herd ?? 1)}
           ${slide('herd_spread', t('Расстояние', 'Арақашықтық'), 0, 1, 0.01, job.settings.herd_spread ?? 0.5)}
-          ${button('applyBg', t('Применить фон и стадо', 'Ая мен табынды қолдану'))}
+          <div class="stack" id="movieOptions">
+            <div class="movieRow">
+              <label>${t('Формат', 'Пішім')}
+                <select id="aspect">${options({ '': t('Исходный', 'Бастапқы'), '9:16': '9:16', '1:1': '1:1', '16:9': '16:9' }, aspect || '')}</select>
+              </label>
+              <label>${t('Звук', 'Дыбыс')}
+                <select id="sound">${options({ none: t('Без звука', 'Дыбыссыз'), source: t('Из видео', 'Бейнеден'), file: t('Свой файл', 'Өз файлым') }, sound)}</select>
+              </label>
+            </div>
+            <div class="row" id="soundOptions">
+              ${button('chooseSound', t('Выбрать аудио', 'Аудио таңдау'))}
+              <input type="file" hidden id="audioFile" accept=".mp3,.m4a,.aac,.wav,.ogg,.opus,.flac">
+              <small id="audioName"></small><small>20 МБ · 10 мин</small>
+            </div>
+            ${slide('repeat', t('Повторы', 'Қайталау') + ' · ≤60 с', 1, 20, 1, repeat)}
+            ${job.state.warnings?.includes('no_audio') ? `<small>${t('В видео нет звука. Ролик сохранён без звука.', 'Бейнеде дыбыс жоқ. Бейне дыбыссыз сақталды.')}</small>` : ''}
+          </div>
+          ${button('applyBg', t('Применить', 'Қолдану'))}
         </section>
         </div>
       </div>
@@ -267,8 +285,18 @@ export function result({
   const bg = $('bg'), custom = $('custom'), photo = $('photo'),
     shadow = $('shadow'), apply = $('applyBg'), surface = $('surface')
   const video = $('herdVideo')
-  const saved = job.settings.background
-  for (const id of ['herd', 'herd_spread'])
+  const audio = $('audioFile')
+  $('sound').onchange = scene
+  $('chooseSound').onclick = () => audio.click()
+  audio.onchange = () => {
+    if (audio.files[0]?.size > 20 * 1024 ** 2) {
+      audio.value = ''
+      handle(new Error('sound'))
+    }
+    $('audioName').textContent = audio.files[0]?.name || ''
+    scene()
+  }
+  for (const id of ['herd', 'herd_spread', 'repeat'])
     $(id).oninput = () => ($(id + 'Out').value = $(id).value)
   bg.value = saved === 'photo' ? 'photo' : saved ? 'custom' : 'grid'
   if (bg.value === 'custom') custom.value = saved
@@ -279,7 +307,11 @@ export function result({
     custom.hidden = bg.value !== 'custom'
     $('photoOptions').hidden = !own
     $('shading').hidden = transparent
-    apply.disabled = own && !local && saved !== 'photo'
+    $('movieOptions').hidden = transparent
+    const ownSound = !transparent && $('sound').value === 'file'
+    $('soundOptions').hidden = !ownSound
+    apply.disabled = (own && !local && saved !== 'photo') ||
+      (ownSound && !audio.files.length && sound !== 'file')
     $('background').classList.toggle('checker', transparent)
     const src = local || (saved === 'photo' && file('backdrop'))
     surface.style.background = own && src ? `url("${src}") center / cover` :
@@ -310,11 +342,16 @@ export function result({
   apply.onclick = async () => {
     const background = bg.value === 'custom' ? custom.value : bg.value === 'photo' ? 'photo' : null
     const settings = { background, background_paint: $('paintPhoto').checked, shadow: +shadow.value,
+      aspect: background && ($('aspect').value || null),
+      repeat: background ? +$('repeat').value : 1,
+      sound: background ? $('sound').value : 'none',
       herd: +$('herd').value, herd_spread: +$('herd_spread').value }
     pause()
     apply.disabled = true
     try {
-      if (background === 'photo' && local) await uploadPhoto(photo.files[0])
+      if (background === 'photo' && local) await uploadAsset('background', photo.files[0])
+      if (!signal.aborted && background && settings.sound === 'file' && audio.files[0])
+        await uploadAsset('sound', audio.files[0])
       if (!signal.aborted) await submit({ op: 'repaint', settings })
     } catch (e) {
       handle(e)
@@ -438,9 +475,10 @@ export function result({
   async function init() {
     if (video) {
       const movie = files.findIndex((f) => f.name === (saved ? 'video.mp4' : 'animation.webm'))
+      video.muted = true
       video.autoplay = playing
       video.ontimeupdate = () => {
-        index = Math.min(order.length - 1, Math.floor(video.currentTime * frames.fps))
+        index = Math.floor(video.currentTime * frames.fps) % order.length
       }
       video.src = file('playback', movie)
       signal.addEventListener('abort', () => video.pause())

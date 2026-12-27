@@ -385,7 +385,7 @@ async function checkBackground(browser, lang) {
   await page.route('**/*', (route) => {
     const req = route.request(), url = new URL(req.url()).pathname
     if (url === '/api/session') return route.fulfill({ json: { presets: {}, csrf: 'token' } })
-    if (url.endsWith('/background')) {
+    if (url.endsWith('/background') || url.endsWith('/sound')) {
       assert.equal(req.method(), 'PUT')
       assert.equal(req.headers()['x-csrf-token'], 'token')
       uploaded = req.postDataBuffer()
@@ -394,6 +394,7 @@ async function checkBackground(browser, lang) {
     if (req.method() === 'POST') {
       submitted = req.postDataJSON()
       Object.assign(job.settings, submitted.settings)
+      job.state.warnings = job.settings.sound === 'source' ? ['no_audio'] : []
       job.state.exports.length = 1
       if (job.settings.herd > 1) job.state.exports.push({ name: 'animation.webm', bytes: 50 })
       if (job.settings.background) job.state.exports.push({ name: 'video.mp4', bytes: 50 })
@@ -412,11 +413,12 @@ async function checkBackground(browser, lang) {
     assert.equal(submitted.op, 'repaint')
   }
   assert.equal(await page.textContent('#scene h2'), lang === 'ru' ? 'Фон' : 'Ая')
+  assert.ok(await page.isHidden('#movieOptions'))
   await page.selectOption('#bg', 'custom')
   await page.fill('#custom', '#123456')
   await page.press('#shadow', 'End')
   await apply()
-  assert.deepEqual(submitted.settings, { background: '#123456', background_paint: true, shadow: 1, herd: 1, herd_spread: 0.5 })
+  assert.deepEqual(submitted.settings, { aspect: null, repeat: 1, sound: 'none', background: '#123456', background_paint: true, shadow: 1, herd: 1, herd_spread: 0.5 })
   assert.equal(await page.locator('#surface').evaluate((el) => el.style.backgroundColor), 'rgb(18, 52, 86)')
   assert.match(await page.locator('.links a').first().textContent(), /video.mp4/)
   await page.selectOption('#bg', 'photo')
@@ -432,7 +434,7 @@ async function checkBackground(browser, lang) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
   await apply()
   assert.deepEqual(uploaded, green)
-  assert.deepEqual(submitted.settings, { background: 'photo', background_paint: false, shadow: 1, herd: 12, herd_spread: 0 })
+  assert.deepEqual(submitted.settings, { aspect: null, repeat: 1, sound: 'none', background: 'photo', background_paint: false, shadow: 1, herd: 12, herd_spread: 0 })
   assert.equal(await page.inputValue('#herd'), '12')
   assert.ok(await page.isHidden('#split'))
   assert.match(await page.getAttribute('#herdVideo', 'src'), /playback\/2/)
@@ -446,6 +448,25 @@ async function checkBackground(browser, lang) {
   await apply()
   assert.ok(await page.isVisible('#split'))
   assert.equal(await page.locator('.links a').count(), 1)
+  await page.selectOption('#bg', 'custom')
+  await page.selectOption('#aspect', '9:16')
+  await page.press('#repeat', 'End')
+  await page.selectOption('#sound', 'file')
+  assert.ok(await page.isDisabled('#applyBg'))
+  const track = Buffer.from('test audio')
+  await page.setInputFiles('#audioFile', { name: 'long'.repeat(20) + '.wav', mimeType: 'audio/wav', buffer: track })
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
+  await apply()
+  assert.deepEqual(uploaded, track)
+  assert.equal(submitted.settings.repeat, 20)
+  assert.equal(submitted.settings.aspect, '9:16')
+  assert.equal(submitted.settings.sound, 'file')
+  assert.match(await page.getAttribute('#herdVideo', 'src'), /playback\/1/)
+  assert.ok(await page.locator('#herdVideo').evaluate(v => v.controls && v.muted))
+  await page.selectOption('#sound', 'source')
+  await apply()
+  assert.equal(submitted.settings.sound, 'source')
+  assert.match(await page.textContent('#movieOptions'), /нет звука|дыбыс жоқ/)
   assert.deepEqual(errors, [])
   await page.close()
 }

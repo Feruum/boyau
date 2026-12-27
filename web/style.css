@@ -750,3 +750,14 @@ h1:focus {
 details > .stack {
   padding-top: 8px;
 }
+.movieRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.movieRow select {
+  width: 100%;
+}
+#audioName {
+  overflow-wrap: anywhere;
+}

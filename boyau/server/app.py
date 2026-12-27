@@ -244,7 +244,7 @@ def create_app(root=None, limits=None, module="boyau.engine", presets=None):
     app.state.store = store
     # A preview is heavy and outside the job queue: never more than one.
     previewing = threading.Lock()
-    photos = asyncio.Semaphore(1)
+    uploads = asyncio.Semaphore(1)
 
     def sign(value):
         return hmac.digest(app.state.key, value.encode(), hashlib.sha256).hex()
@@ -387,7 +387,12 @@ def create_app(root=None, limits=None, module="boyau.engine", presets=None):
             row = store.get(db, jid, request.state.owner)
             store.idle(row)
             task = parse_task(api, row, obj, limits)
-            if json.loads(task)["settings"].get("background") == "photo" and not (
+            settings = json.loads(task)["settings"]
+            if settings.get("background") and settings.get("sound") == "file" and not (
+                store.root / jid / "sound.m4a"
+            ).is_file():
+                raise Problem("sound")
+            if settings.get("background") == "photo" and not (
                 store.root / jid / "background.jpg"
             ).is_file():
                 raise Problem("background")
@@ -453,30 +458,41 @@ def create_app(root=None, limits=None, module="boyau.engine", presets=None):
     @app.put("/api/jobs/{jid}/background")
     async def background(request: Request, jid: str):
         from boyau.background import LIMIT, normalize
+
+        return await asset(request, jid, "background.jpg", LIMIT, normalize)
+
+    @app.put("/api/jobs/{jid}/sound")
+    async def sound(request: Request, jid: str):
+        from boyau.sound import LIMIT, STAGING, normalize
+
+        return await asset(request, jid, "sound.m4a", LIMIT,
+                           lambda path: normalize(path, path.parent), STAGING)
+
+    async def asset(request, jid, name, limit, normalize, staging=0):
         from boyau.media import EngineError
         from boyau.storage import atomic
 
         with store.db(True) as db:
             row = store.get(db, jid, request.state.owner)
             store.idle(row)
-            size = length(request, LIMIT)
-            store.reserve(db, size)
+            size = length(request, limit)
+            store.reserve(db, size + staging)
             db.execute(
-                "UPDATE jobs SET status='editing',reserved=reserved+? WHERE id=?", (size, jid)
+                "UPDATE jobs SET status='editing',reserved=reserved+? WHERE id=?", (size + staging, jid)
             )
         folder = store.root / row["id"]
-        raw = folder / "background.raw"
+        raw = folder / (name + ".raw")
         try:
             await stream(request, raw, size)
-            async with photos:
+            async with uploads:
                 data = await run_in_threadpool(normalize, raw)
             raw.unlink()
             with store.db(True) as db:
                 store.get(db, jid, request.state.owner)
-                store.reserve(db, max(0, len(data) - size))
-                atomic(folder / "background.jpg", data)
-        except EngineError:
-            raise Problem("background")
+                store.reserve(db, max(0, len(data) - size - staging))
+                atomic(folder / name, data)
+        except EngineError as exc:
+            raise Problem(exc.code)
         finally:
             raw.unlink(missing_ok=True)
             with store.db(True) as db:
