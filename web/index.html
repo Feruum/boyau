@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Boyau</title>
+  <link
+    rel="preload"
+    href="/fonts/onest.woff2"
+    as="font"
+    type="font/woff2"
+    crossorigin
+  />
+  <link rel="stylesheet" href="/style.css" />
+  <link rel="icon" href="/mark.svg" />
+  <header>
+    <div class="shell bar">
+      <div class="brand" tabindex="0">
+        <svg viewBox="-2 0 150 44" width="116" height="34" fill="currentColor" role="img" aria-label="Boyau"><path class="b" fill-rule="evenodd" d="M7 3h17q10 0 8 8-1 4-6 6 7 1 5 8-2 8-13 8H1zM14 10l10-1-1 4-10 2zM12 21l11-2-1 5-11 2z"/><g transform="translate(36.6 11)"><g transform="translate(2.2 0) skewX(-11.3)"><path fill-rule="evenodd"  d="M5 0H19Q25 0 25 6V16Q25 22 19 22H5Q0 22 0 16V6Q0 0 5 0ZM8 9.5V14L17 12.500V8Z"/></g></g><g transform="translate(63.8 11)"><g transform="translate(2.2 0) skewX(-11.3)"><path fill-rule="evenodd"  d="M0 0H8.500V9L10.500 12H16V0H24.500V22Q24.500 31 16 31H3V24.500H14Q16 24.500 16 21V19.500H7Q0 19.500 0 12Z"/></g></g><g transform="translate(91.0 11)"><g transform="translate(2.2 0) skewX(-11.3)"><path fill-rule="evenodd"  d="M5 0H25V22H5Q0 22 0 16V6Q0 0 5 0ZM8 9.500V14L17 12.500V8Z"/></g></g><g transform="translate(118.2 11)"><g transform="translate(2.2 0) skewX(-11.3)"><path fill-rule="evenodd"  d="M0 0H8.500V12L10.500 15H16V0H24.500V22H7Q0 22 0 15Z"/></g></g></svg>
+      </div>
+      <ol id="steps"></ol>
+      <div class="languages">
+        <button lang="ru" id="ru">Рус</button
+        ><button lang="kk" id="kk">Қаз</button>
+      </div>
+    </div>
+  </header>
+  <main class="shell">
+    <div id="error" role="alert"></div>
+    <div id="screen"></div>
+  </main>
+  <script type="module" src="/app.js"></script>
+</html>

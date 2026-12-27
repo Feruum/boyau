@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "boyau"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["numpy>=1.26", "opencv-python-headless>=4.10", "pillow>=11"]
+
+[project.optional-dependencies]
+cpu = ["onnxruntime==1.30.0"]
+gpu = ["onnxruntime-gpu[cuda,cudnn]==1.30.0", "nvidia-cublas~=13.0", "nvidia-nvjitlink~=13.0"]
+server = ["fastapi", "uvicorn", "python-multipart"]
+dev = ["pytest", "httpx"]
+# Video tracker, NVIDIA only, on top of the gpu extra. SAM 2 itself is installed from
+# its official repository afterwards, see docs/LICENSES.md (the PyPI "sam2" is not it).
+tracker = ["torch==2.16.0", "torchvision==0.29.2", "hydra-core>=1.3.2", "iopath>=0.1.10", "tqdm>=4.66", "setuptools>=69"]
+
+[project.scripts]
+boyau = "boyau.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["boyau*"]

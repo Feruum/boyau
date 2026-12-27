@@ -1,0 +1,52 @@
+x-common: &common
+    build:
+      context: .
+      args:
+        APP_UID: ${BOYAU_UID:-1000}
+    init: true
+    ports:
+      - "127.0.0.1:${BOYAU_PORT:-8300}:8300"
+    volumes:
+      - jobs:/data
+      - type: bind
+        source: ${BOYAU_MODELS:-${HOME}/.rembg/models}
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=128m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      BOYAU_DEVICE: ${BOYAU_DEVICE:-auto}
+      BOYAU_VRAM_GB: ${BOYAU_VRAM_GB:-6}
+      BOYAU_WORKERS: ${BOYAU_WORKERS:-1}
+      BOYAU_TTL: ${BOYAU_TTL:-86400}
+      BOYAU_DISK: ${BOYAU_DISK:-10737418240}
+      BOYAU_UPLOAD: ${BOYAU_UPLOAD:-209715200}
+      BOYAU_SIDE: ${BOYAU_SIDE:-4096}
+      BOYAU_PIXELS: ${BOYAU_PIXELS:-8847360}
+      BOYAU_WORKING: ${BOYAU_WORKING:-1024}
+      BOYAU_FRAMES: ${BOYAU_FRAMES:-180}
+      BOYAU_SECONDS: ${BOYAU_SECONDS:-12}
+      BOYAU_SESSION: ${BOYAU_SESSION:-3}
+      BOYAU_IP: ${BOYAU_IP:-10}
+      BOYAU_TIMEOUT: ${BOYAU_TIMEOUT:-10800}
+services:
+  boyau:
+    <<: *common
+  boyau-gpu:
+    <<: *common
+    profiles: [gpu]
+    build:
+      context: .
+      args:
+        APP_UID: ${BOYAU_UID:-1000}
+        RUNTIME: gpu
+    gpus: all
+volumes:
+  jobs:

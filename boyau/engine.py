@@ -1,0 +1,891 @@
+"""One writer per job. Completed stages and expensive frame results survive restarts."""
+
+import math
+import shutil
+import tempfile
+import time
+from contextlib import contextmanager
+from functools import wraps
+from pathlib import Path
+from uuid import uuid4
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from . import device, follow, loops, masks, media, motion, paint, quality, tracker
+from .export import export
+from .media import Cancelled, EngineError
+from .models import FINAL, GENERAL, HUMAN, Model
+from .settings import Settings
+from .storage import digest, file, key, load, read, save, write
+
+__all__ = ["Cancelled", "Engine", "EngineError", "Settings"]
+STAGES = ("extract", "draft", "subjects", "final", "check", "loop", "paint", "export")
+
+
+def safe(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except (Cancelled, EngineError):
+            raise
+        except Exception as exc:
+            raise EngineError("processing", "Could not process this job.") from exc
+
+    return wrapper
+
+
+def check_points(points, subjects, count):
+    """Strict form of the visitor's clicks, see docs/CONTRACT.md."""
+    fields = {"subject", "frame", "x", "y", "positive"}
+    if not isinstance(points, list) or len(points) > 200:
+        raise EngineError("points", "Invalid clicks.")
+    for p in points:
+        if (
+            not isinstance(p, dict)
+            or p.keys() != fields
+            or type(p["subject"]) is not int
+            or p["subject"] not in subjects
+            or type(p["frame"]) is not int
+            or not 0 <= p["frame"] < count
+            or type(p["positive"]) is not bool
+            or any(
+                type(p[k]) not in (int, float)
+                or not math.isfinite(p[k])
+                or not 0 <= p[k] <= 1
+                for k in "xy"
+            )
+        ):
+            raise EngineError("points", "Invalid clicks.")
+    return [dict(p) for p in points]
+
+
+def dropped_part(mask, candidate, support):
+    """True when a recut removes a part that other sources agree on."""
+    lost = (mask > 95) & (candidate < 60) & (support > 127)
+    minimum = max(12, 0.004 * cv2.countNonZero((mask > 95).astype(np.uint8)))
+    # Only a one-pixel opening: a horn or a leg is thin.
+    return bool(follow.regions(lost, minimum, radius=1))
+
+
+def missing_core(mask, seed):
+    core = seed > 200
+    return core.any() and np.count_nonzero(
+        (mask < 80) & core
+    ) > 0.17 * np.count_nonzero(core)
+
+
+class Engine:
+    def __init__(
+        self, job_dir: Path, settings: Settings, progress=None, cancelled=None
+    ):
+        self.root = Path(job_dir)
+        self.root.mkdir(exist_ok=True, parents=True)
+        self.mode = device.requested()
+        self.cfg = Settings.from_dict(settings.to_dict())
+        self.progress = progress or (lambda stage, done, total: None)
+        self.cancelled = cancelled or (lambda: False)
+        self.manifest = self.root / "engine.json"
+        self.cache = load(self.manifest, {})
+        self.data = self.state()
+        cv2.setNumThreads(2)
+
+    def state(self):
+        return load(
+            self.root / "state.json",
+            {
+                "device": None,
+                "stage": "",
+                "frames": {},
+                "subjects": [],
+                "checks": [],
+                "loops": [],
+                "loop_choice": 0,
+                "exports": [],
+                "warnings": [],
+                "points": [],
+                "points_applied": True,
+                "tracker_available": False,
+                "timing": {},
+            },
+        )
+
+    def record_device(self, actual, fallback):
+        previous = self.data.get("device")
+        self.data["device"] = actual if previous in (None, actual) else "mixed"
+        if fallback and "cuda_fallback" not in self.data["warnings"]:
+            self.data["warnings"].append("cuda_fallback")
+        save(self.root / "state.json", self.data)
+
+    def model(self, name):
+        model = Model(name)
+        model.report = self.record_device
+        if "cuda_fallback" in self.data["warnings"] and self.mode == "auto":
+            model.mode = "cpu"
+        return model
+
+    @contextmanager
+    def timed(self, stage):
+        start = time.monotonic()
+        yield
+        self.data.setdefault("timing", {})[stage] = round(time.monotonic() - start, 2)
+        save(self.root / "state.json", self.data)
+
+    def guard(self):
+        if self.cancelled():
+            raise Cancelled()
+
+    def report(self, stage, i, n):
+        self.guard()
+        self.progress(stage, i, n)
+
+    def commit(self, stage, signature, **values):
+        self.data.update(stage=stage, **values)
+        save(self.root / "state.json", self.data)
+        self.cache[stage] = signature
+        save(self.manifest, self.cache)
+
+    def begin(self, stage, signature):
+        self.guard()
+        if self.cache.get(stage) == signature:
+            return False
+        for later in STAGES[STAGES.index(stage) :]:
+            self.cache.pop(later, None)
+        save(self.manifest, self.cache)
+        return True
+
+    @property
+    def n(self):
+        return self.data["frames"]["count"]
+
+    def path(self, stage, i, sid=None):
+        return file(self.root, stage, i, sid)
+
+    def image(self, i):
+        return read(self.path("frames", i))
+
+    def mask(self, stage, i, sid):
+        return read(self.path("masks/" + stage, i, sid))
+
+    @safe
+    def probe(self, video):
+        return media.probe(video)
+
+    def extract(self, video):
+        c = self.cfg
+        sig = key(["shots-v1", digest(video), c.start, c.end, c.fps, c.max_side])
+        if not self.manifest.exists() and any(
+            (self.root / name).exists()
+            for name in (
+                "frames",
+                "raw",
+                "masks",
+                "painted",
+                "export",
+                "movement",
+                "preview",
+            )
+        ):
+            raise EngineError("output", "Choose an empty job directory.")
+        if not self.begin("extract", sig):
+            return
+        self.report("extract", 0, 1)
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            folder = Path(tmp)
+            media.extract(video, folder, c, self.cancelled)
+            n = len(list(folder.glob("*.jpg")))
+            if not n:
+                raise EngineError("empty", "No frames in range.")
+            start, end, cuts = media.longest_shot(folder, n, self.guard)
+            n = end - start
+            h, w = read(folder / "00000.jpg").shape[:2]
+            for name in (
+                "frames",
+                "raw",
+                "preview",
+                "masks",
+                "painted",
+                "export",
+                "movement",
+            ):
+                old = self.root / name
+                if old.exists():
+                    if name == "masks" and (old / "edited").exists():
+                        (old / "edited").rename(
+                            self.root / ("previous-edits-" + uuid4().hex)
+                        )
+                    shutil.rmtree(old)
+            folder.rename(self.root / "frames")
+        self.cache = {}
+        for i in range(n):
+            self.report("extract", i, n)
+            im = self.image(i)
+            scale = min(1, 480 / max(h, w))
+            write(
+                self.path("preview", i),
+                cv2.resize(im, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA),
+            )
+        self.commit(
+            "extract",
+            sig,
+            frames={"count": n, "width": w, "height": h, "fps": c.fps},
+            subjects=[],
+            checks=[],
+            loops=[],
+            exports=[],
+            device=None,
+            shot={"start": start, "end": end, "cuts": cuts},
+            warnings=["shot_change"] if cuts else [],
+            loop_choice=0,
+            points=[],
+            timing={},
+        )
+        self.report("extract", n, n)
+
+    @safe
+    def draft(self, video):
+        sig = self.cache.get("extract")
+        start = time.monotonic()
+        self.extract(Path(video))
+        if self.cache["extract"] != sig:
+            self.data.setdefault("timing", {})["extract"] = round(
+                time.monotonic() - start, 2
+            )
+        sig = key([self.cache["extract"], GENERAL, HUMAN])
+        start = time.monotonic()
+        if self.begin("draft", sig):
+            for j, name in enumerate((HUMAN, GENERAL)):
+                model = None
+                for i in range(self.n):
+                    self.report("draft", j * self.n + i, 2 * self.n)
+                    path = self.path("raw", i, name)
+                    if not path.exists():
+                        model = model or self.model(name)
+                        write(path, model(self.image(i)))
+                del model
+            self.data.setdefault("timing", {})["draft"] = round(
+                time.monotonic() - start, 2
+            )
+            self.commit("draft", sig)
+            self.report("draft", 2 * self.n, 2 * self.n)
+        sig = key([sig, "association-v1"])
+        start = time.monotonic()
+        if self.begin("subjects", sig):
+            tracks = []
+            found = []
+            for i in range(self.n):
+                self.report("subjects", i, self.n)
+                g, h = [read(self.path("raw", i, name)) for name in (GENERAL, HUMAN)]
+                parts = masks.associate(tracks, i, self.image(i), masks.fuse(g, h))
+                for sid, m in parts.items():
+                    write(self.path("masks/draft", i, sid), m)
+                found.append(set(parts))
+            keep = [t for t in tracks if t.count >= max(1, self.n * 0.1)]
+            if not keep:
+                raise EngineError("no_subject", "No stable subject found.")
+            keep = sorted(keep, key=lambda t: -t.mass)[:8]
+            keep.sort(key=lambda t: t.id)
+            blank = np.zeros(self.image(0).shape[:2], np.uint8)
+            for t in keep:
+                for i, seen in enumerate(found):
+                    if t.id not in seen:
+                        write(self.path("masks/draft", i, t.id), blank)
+            self.data.setdefault("timing", {})["subjects"] = round(
+                time.monotonic() - start, 2
+            )
+            self.commit(
+                "subjects",
+                sig,
+                subjects=[t.summary(self.n) for t in keep],
+                points=[],
+            )
+            self.cache["used_points"] = []
+            self.report("subjects", self.n, self.n)
+        self.data["tracker_available"] = bool(tracker.available(self.mode))
+        self.data["points_applied"] = self.cache.get("used_points", []) == (
+            self.data.get("points", [])
+        )
+        save(self.root / "state.json", self.data)
+        return self.state()
+
+    def other(self, i, sid):
+        other = None
+        for entry in self.data["subjects"]:
+            if entry["id"] != sid:
+                m = self.mask("draft", i, entry["id"])
+                other = m if other is None else cv2.max(m, other)
+        return other
+
+    def finalize(self, ids, sig, total):
+        model = None
+        boxes = {}
+        for j, sid in enumerate(ids):
+            for i in range(self.n):
+                self.report("final", j * self.n + i, total)
+                seed = self.mask("draft", i, sid)
+                path = self.path("masks/base", i, sid)
+                stamp = path.with_suffix(".json")
+                cached = load(stamp, {})
+                token = f"{sid}/{i}"
+                if cached.get("key") == sig and path.exists():
+                    boxes[token] = cached["box"]
+                    continue
+                mask, box = seed, None
+                if self.cfg.quality == "final":
+                    if not seed.any():
+                        for k in (i - 1, i + 1):
+                            if 0 <= k < self.n:
+                                seed = self.mask("draft", k, sid)
+                                if seed.any():
+                                    break
+                    model = model or self.model(FINAL)
+                    image = self.image(i)
+                    other = self.other(i, sid)
+                    for padding in (0.24, 0.52, float("inf")):
+                        self.guard()
+                        mask, box = masks.recut(model, image, seed, padding, other)
+                        if not masks.touches(mask, box):
+                            break
+                write(path, mask)
+                boxes[token] = box
+                save(stamp, {"key": sig, "box": box})
+        del model
+        self.cache.update(selected=ids, boxes=boxes)
+
+    def follow(self, ids, sig, names):
+        """Track every chosen hero with memory. False when no tracker could run."""
+        n = self.n
+        frames = self.data["frames"]
+        shape = frames["height"], frames["width"]
+        for j, sid in enumerate(ids):
+            folder = self.path("masks/track", 0, sid).parent
+            folder.mkdir(parents=True, exist_ok=True)
+            clicks = [p for p in self.data.get("points", []) if p["subject"] == sid]
+            token = key([sig, sid, names, clicks, "track-v2"])
+            stamp = folder / "stamp.json"
+            if load(stamp, {}).get("key") == token and all(
+                self.path("masks/track", i, sid).exists() for i in range(n)
+            ):
+                continue
+            shutil.rmtree(folder)
+            folder.mkdir()
+
+            def base(i, sid=sid):
+                return self.mask("base", i, sid)
+
+            def draft(i, sid=sid):
+                return self.mask("draft", i, sid)
+
+            others = lambda i, sid=sid: self.other(i, sid)
+            scores = follow.reliability(n, base, draft, others)
+            chosen = follow.seeds(scores)
+            if not any(scores):
+                chosen = [max(range(n), key=lambda i: follow.area(base(i)))]
+            boxes = []
+            for i in range(n):
+                trusted = base(i) if scores[i] > 0.4 else draft(i)
+                boxes.append(cv2.boundingRect((trusted > 127).astype(np.uint8)))
+            points = [
+                (
+                    p["frame"],
+                    min(frames["width"] - 1, p["x"] * frames["width"]),
+                    min(frames["height"] - 1, p["y"] * frames["height"]),
+                    int(p["positive"]),
+                )
+                for p in clicks
+            ]
+            job = {
+                "frames": [str(self.path("frames", i).resolve()) for i in range(n)],
+                "boxes": follow.crops(
+                    shape, boxes, points, [i for i in range(n) if scores[i] > 0.4]
+                ),
+                "size": [frames["width"], frames["height"]],
+                "out": str(folder.resolve()),
+                "clicks": [
+                    {"frame": f, "points": [p[1:] for p in points if p[0] == f]}
+                    for f in sorted({p[0] for p in points})
+                ],
+            }
+
+            def run(seeds, base=base, sid=sid, job=job, j=j):
+                job["prompts"] = [
+                    follow.prompt(i, base(i), self.other(i, sid)) for i in seeds
+                ]
+                for name in names:
+                    done = tracker.track(
+                        {**job, "model": name},
+                        self.cancelled,
+                        lambda i, total: self.report(
+                            "final", n * len(ids) + j * n + i, 2 * n * len(ids)
+                        ),
+                    )
+                    self.guard()
+                    if done and all(
+                        self.path("masks/track", i, sid).exists() for i in range(n)
+                    ):
+                        self.record_device("cuda", False)
+                        return True
+                return False
+
+            chosen = [i for i in chosen if follow.area(base(i))]
+            if not chosen or not run(chosen):
+                return False
+            tracked = lambda i, sid=sid: self.mask("track", i, sid)
+            if any(follow.clipped(tracked(i), job["boxes"][i]) for i in range(n)):
+                job["boxes"] = [[0, 0, frames["width"], frames["height"]]] * n
+                if not run(chosen):
+                    return False
+            extra = [
+                i for i in follow.doubtful(n, tracked, base, scores) if i not in chosen
+            ]
+            if extra and not run([*chosen, *extra]):
+                return False
+            save(stamp, {"key": token, "seeds": [*chosen, *extra]})
+        return True
+
+    def check_tracked(self, ids, sig):
+        n = self.n
+        total = 3 * n * len(ids)
+        checks = []
+        for j, sid in enumerate(ids):
+            for i in range(n):
+                self.report("check", j * n + i, total)
+                prob = self.mask("track", i, sid)
+                height, width = prob.shape
+                clicks = [
+                    (
+                        min(width - 1, int(c["x"] * width)),
+                        min(height - 1, int(c["y"] * height)),
+                        c["positive"],
+                    )
+                    for c in self.data.get("points", [])
+                    if c["subject"] == sid and c["frame"] == i
+                ]
+                mask = follow.compose(prob, self.mask("base", i, sid), clicks)
+                # Where two heroes touch, the surer tracker owns the pixel.
+                for other in ids:
+                    if other != sid:
+                        theirs = self.mask("track", i, other)
+                        mask[(theirs > 127) & (theirs > prob)] = 0
+                write(self.path("masks/composed", i, sid), mask)
+        motion_field = None
+        for j, sid in enumerate(ids):
+            areas = [follow.area(self.mask("composed", i, sid)) for i in range(n)]
+            previous = current = None
+            following = self.gray_and("composed", 0, sid)
+            for i in range(n):
+                self.report("check", len(ids) * n + j * n + i, total)
+                previous, current = current, following
+                following = (
+                    self.gray_and("composed", i + 1, sid) if i + 1 < n else None
+                )
+                gray, mask = current
+                motion_field = motion_field or follow.Motion(gray.shape)
+                prob = self.mask("track", i, sid)
+                neighbors = [p for p in (previous, following) if p is not None]
+                mask, found = follow.repair(
+                    motion_field,
+                    gray,
+                    mask,
+                    prob,
+                    self.mask("base", i, sid),
+                    neighbors,
+                )
+                near = [a for a in areas[max(0, i - 6) : i + 7] if a]
+                if not mask.any():
+                    found["collapse"] = False
+                elif near and areas[i] < 0.6 * np.median(near):
+                    found["collapse"] = False
+                if np.any(mask[[0, -1], :] > 127) or np.any(mask[:, [0, -1]] > 127):
+                    found["cut_by_frame"] = False
+                output = self.path("masks/final", i, sid)
+                output.with_suffix(".json").unlink(missing_ok=True)
+                write(output, mask)
+                core = mask > 127
+                score = float(prob[core].mean()) / 255 if core.any() else 0.0
+                checks.append(
+                    {
+                        "subject": sid,
+                        "frame": i,
+                        "score": round(score, 4),
+                        "reasons": list(found),
+                        "fixed": bool(found) and all(found.values()),
+                        "flagged": not all(found.values()),
+                    }
+                )
+        self.commit("check", sig, checks=checks)
+        self.report("check", total, total)
+
+    def gray_and(self, stage, i, sid):
+        return (
+            cv2.cvtColor(self.image(i), cv2.COLOR_BGR2GRAY),
+            self.mask(stage, i, sid),
+        )
+
+    def movement(self, i):
+        gap = max(2, round(self.cfg.fps * 0.32))
+        far = max(gap + 1, round(self.cfg.fps * 0.56))
+        path = self.path("movement", i)
+        if not path.exists() or read(path).ndim != 3:
+            image = self.image(i)
+            size = image.shape[1::-1]
+            scale = min(1, 768 / max(size))
+
+            def small(a):
+                return cv2.resize(
+                    a, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA
+                )
+
+            def foreground(k):
+                return small(self.other(k, None))
+
+            refs = (
+                (small(self.image(k)), foreground(k))
+                for k in (i - far, i - gap, i + gap, i + far)
+                if 0 <= k < self.n
+            )
+            delta = motion.evidence(small(image), foreground(i), refs)
+            if delta is None:
+                delta = np.zeros((1, 1, 3), np.uint8)
+            write(path, cv2.resize(delta, size))
+        return read(path)
+
+    def check(self, ids, sig):
+        checks = []
+        total = len(ids) * self.n
+        model = None
+        for j, sid in enumerate(ids):
+            for i in range(self.n):
+                self.report("check", j * self.n + i, total)
+                output = self.path("masks/final", i, sid)
+                stamp = output.with_suffix(".json")
+                cached = load(stamp, {})
+                if cached.get("key") == sig and output.exists():
+                    checks.append(cached["check"])
+                    continue
+                mask = self.mask("base", i, sid)
+                adjacent = [
+                    self.mask("base", k, sid) for k in (i - 1, i + 1) if 0 <= k < self.n
+                ]
+                box = self.cache["boxes"][f"{sid}/{i}"]
+                reasons, score = quality.assess(mask, adjacent, box)
+                old = reasons.copy()
+                human = False
+                if (
+                    self.cfg.quality == "draft"
+                    and len(self.data["subjects"]) > 1
+                    and mask.any()
+                ):
+                    h, g = [
+                        read(self.path("raw", i, name)) for name in (HUMAN, GENERAL)
+                    ]
+                    region = mask > 95
+                    human = (region & (h > 120) & (g > 120)).sum() < 0.78 * region.sum()
+                    if human:
+                        old.append("disagreement")
+                name_is_draft = self.cfg.quality == "draft"
+                if not name_is_draft and len(self.data["subjects"]) > 1:
+                    seed = self.mask("draft", i, sid)
+                    if missing_core(mask, seed):
+                        old.append("lost_detail")
+                if old:
+                    image = self.image(i)
+                    seed = self.mask("draft", i, sid)
+                    if not seed.any() and adjacent:
+                        seed = max(adjacent, key=cv2.countNonZero)
+                    model = model or self.model(FINAL)
+                    other = self.other(i, sid)
+                    candidate, cbox = masks.recut(
+                        model,
+                        image,
+                        seed,
+                        0.46 if self.cfg.quality == "draft" else 0.75,
+                        other,
+                    )
+                    if masks.touches(candidate, cbox):
+                        self.guard()
+                        candidate, cbox = masks.recut(
+                            model, image, seed, float("inf"), other
+                        )
+                    _new, quality_score = quality.assess(candidate, adjacent, cbox)
+                    support = self.mask("draft", i, sid)
+                    if len(adjacent) == 2:
+                        support = cv2.max(support, cv2.min(*adjacent))
+                    if (
+                        candidate.any()
+                        and not dropped_part(mask, candidate, support)
+                    ) and (
+                        quality_score > score
+                        or (
+                            "lost_detail" in old
+                            and not missing_core(candidate, seed)
+                            and quality_score >= score - 0.12
+                        )
+                        or ("cut_by_frame" in old and quality_score >= score - 0.04)
+                        or (
+                            human
+                            and quality_score >= score - 0.11
+                            and 0.53
+                            < cv2.countNonZero(candidate)
+                            / max(1, cv2.countNonZero(mask))
+                            < 1.65
+                        )
+                    ):
+                        mask, box = candidate, cbox
+                        name_is_draft = False
+                if (
+                    name_is_draft
+                    and len(self.data["subjects"]) > 1
+                    and len(adjacent) == 2
+                    and mask.any()
+                    and 320 <= max(mask.shape) <= 1536
+                ):
+                    seed = self.mask("draft", i, sid)
+                    region = seed > 95
+                    if region.any():
+                        delta = self.movement(i)
+                        if np.any(delta):
+                            mask = motion.restore(
+                                self.image(i),
+                                mask,
+                                seed,
+                                adjacent,
+                                self.other(i, sid),
+                                delta,
+                            )
+                mask = quality.soften(mask, adjacent)
+                if name_is_draft:
+                    mask = quality.refine(self.image(i), masks.clean(mask))
+                reasons, score = quality.assess(mask, adjacent, box)
+                if "lost_detail" in old and missing_core(mask, seed):
+                    reasons.append("lost_detail")
+                if "disagreement" in old and name_is_draft:
+                    reasons.append("disagreement")
+                write(output, mask)
+                checks.append(
+                    {
+                        "subject": sid,
+                        "frame": i,
+                        "score": score,
+                        "reasons": reasons or old,
+                        "fixed": bool(old and not reasons),
+                        "flagged": bool(reasons),
+                    }
+                )
+                save(stamp, {"key": sig, "check": checks[-1]})
+        del model
+        self.commit("check", sig, checks=checks)
+        self.report("check", total, total)
+
+    def analyze(self, ids, sig):
+        poses = []
+        hist = {sid: np.zeros(256, np.float64) for sid in ids}
+        for i in range(self.n):
+            self.report("loop", i, self.n)
+            image = self.image(i)
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            combined = np.zeros_like(gray)
+            for sid in ids:
+                m = self.mask("final", i, sid)
+                combined = cv2.max(combined, m)
+                hist[sid] += cv2.calcHist(
+                    [gray], [0], (m > 180).astype(np.uint8), [256], [0, 256]
+                ).ravel()
+            poses.append(loops.pose(image, combined))
+        ranked = loops.rank(poses, self.cfg.fps, self.guard)
+        self.cache.update(
+            centers=[p.center for p in poses],
+            levels={str(sid): paint.levels(hist[sid]) for sid in ids},
+        )
+        self.commit("loop", sig, loops=ranked)
+        self.report("loop", self.n, self.n)
+
+    @safe
+    def finish(self, subjects):
+        valid = {s["id"] for s in self.data["subjects"]}
+        if (
+            "subjects" not in self.cache
+            or not isinstance(subjects, list)
+            or not subjects
+            or any(type(i) != int or i not in valid for i in subjects)
+            or len(set(subjects)) != len(subjects)
+        ):
+            raise EngineError("subject", "Invalid subject selection.")
+        base_sig = key(
+            ["biref-v3", self.cache["subjects"], subjects, self.cfg.quality]
+        )
+        clicks = self.data.get("points", [])
+        available = tracker.available(self.mode)
+        # A quick draft stays quick unless the visitor asked for corrections.
+        names = available if self.cfg.quality == "final" or clicks else []
+        sig = (
+            key([base_sig, names, clicks, "follow-v3"]) if names else base_sig
+        )
+        self.data["tracker_available"] = bool(available)
+        if self.begin("final", sig):
+            with self.timed("final"):
+                total = (2 if names else 1) * self.n * len(subjects)
+                self.finalize(subjects, base_sig, total)
+                tracked = bool(names) and self.follow(subjects, base_sig, names)
+                self.cache["tracked"] = tracked
+                warnings = [w for w in self.data["warnings"] if w != "tracker_failed"]
+                if names and not tracked:
+                    warnings.append("tracker_failed")
+                    # Not the signature of success: the next run tries again.
+                    sig = key([sig, "failed"])
+                self.commit(
+                    "final", sig, checks=[], loops=[], exports=[], warnings=warnings
+                )
+                self.report("final", total, total)
+        tracked = self.cache.get("tracked", False)
+        if names and not tracked:
+            sig = self.cache["final"]
+        self.data["tracker"] = "sam2" if tracked else "none"
+        self.cache["used_points"] = clicks if tracked else []
+        self.data["points_applied"] = self.cache["used_points"] == clicks
+        if not tracked and len(self.data["subjects"]) > 1 and self.cfg.quality == "draft":
+            sig = key([sig, "motion-v2"])
+        if tracked:
+            sig = key([sig, "repair-v12"])
+        if self.begin("check", sig):
+            with self.timed("check"):
+                (self.check_tracked if tracked else self.check)(subjects, sig)
+        if self.begin("loop", sig):
+            with self.timed("loop"):
+                self.analyze(subjects, sig)
+        return self.render(subjects, sig)
+
+    @safe
+    def set_points(self, points):
+        """Replace all visitor clicks; the next finish() tracks with them."""
+        if "subjects" not in self.cache:
+            raise EngineError("points", "Find subjects first.")
+        points = check_points(
+            points, {s["id"] for s in self.data["subjects"]}, self.n
+        )
+        self.data["points"] = points
+        self.data["points_applied"] = self.cache.get("used_points", []) == points
+        save(self.root / "state.json", self.data)
+
+    def render(self, ids, sig):
+        cfg = self.cfg
+        style = key(
+            [
+                sig,
+                cfg.style,
+                cfg.palette,
+                cfg.saturation,
+                cfg.contrast,
+                cfg.dab,
+                cfg.edge,
+            ]
+        )
+        stamps = self.cache.setdefault("painted", {})
+        total = self.n * len(ids)
+        start, painted = time.monotonic(), False
+        keys = {}
+        for sid in ids:
+            for i in range(self.n):
+                edit = self.path("masks/edited", i, sid)
+                keys[f"{sid}/{i}"] = key(
+                    [style, digest(edit) if edit.exists() else None]
+                )
+        stale = [t for t, k in keys.items() if t in stamps and stamps[t] != k]
+        if stale:
+            for token in stale:
+                del stamps[token]
+            for later in ("paint", "export"):
+                self.cache.pop(later, None)
+            save(self.manifest, self.cache)
+        for j, sid in enumerate(ids):
+            for i in range(self.n):
+                self.guard()
+                edit = self.path("masks/edited", i, sid)
+                path = self.path("painted", i, sid)
+                token = f"{sid}/{i}"
+                frame_key = keys[token]
+                if stamps.get(token) == frame_key and path.exists():
+                    continue
+                self.report("paint", j * self.n + i, total)
+                painted = True
+                mask = read(edit) if edit.exists() else self.mask("final", i, sid)
+                write(
+                    path,
+                    paint.paint(
+                        self.image(i), mask, cfg, self.cache["levels"][str(sid)]
+                    ),
+                )
+                stamps[token] = frame_key
+                self.cache.pop("export", None)
+                if i % 8 == 0:
+                    save(self.manifest, self.cache)
+        if painted:
+            self.data.setdefault("timing", {})["paint"] = round(
+                time.monotonic() - start, 2
+            )
+        paint_sig = key([style, stamps])
+        if self.begin("paint", paint_sig):
+            self.commit("paint", paint_sig, exports=[])
+            self.report("paint", total, total)
+        choice = cfg.loop_choice
+        ranked = self.data["loops"]
+        if cfg.mode == "loop" and choice >= max(1, len(ranked)):
+            raise EngineError("loop", "Unknown loop candidate.")
+        sequence = loops.sequence(
+            self.n, cfg.mode, ranked, choice, self.cache["centers"]
+        )
+        warnings = [w for w in self.data["warnings"] if w != "no_good_loop"]
+        if cfg.mode == "loop" and not ranked:
+            warnings.append("no_good_loop")
+        export_sig = key(
+            [paint_sig, cfg.mode, choice, cfg.mobile_scale, cfg.webp_quality]
+        )
+        if any(
+            not (self.root / item["path"]).is_file() for item in self.data["exports"]
+        ):
+            self.cache.pop("export", None)
+        if self.begin("export", export_sig):
+            frames = self.data["frames"]
+            with self.timed("export"):
+                items = export(
+                    self.root,
+                    cfg,
+                    ids,
+                    sequence,
+                    (frames["width"], frames["height"]),
+                    lambda i, n: self.report("export", i, n),
+                    self.cancelled,
+                )
+            self.commit(
+                "export",
+                export_sig,
+                exports=items,
+                loop_choice=choice,
+                warnings=warnings,
+            )
+        return self.state()
+
+    @safe
+    def repaint(self):
+        return self.finish(self.cache.get("selected", []))
+
+    @safe
+    def edit_mask(self, subject, frame, png):
+        if (
+            type(subject) != int
+            or type(frame) != int
+            or subject not in {s["id"] for s in self.data["subjects"]}
+            or not 0 <= frame < self.n
+        ):
+            raise EngineError("mask", "Unknown subject or frame.")
+        frames = self.data["frames"]
+        with Image.open(png, formats=["PNG"]) as im:
+            if (
+                im.mode != "L"
+                or im.size != (frames["width"], frames["height"])
+                or im.is_animated
+            ):
+                raise EngineError("mask", "Expected a frame-sized grayscale PNG.")
+            write(self.path("masks/edited", frame, subject), np.asarray(im))
