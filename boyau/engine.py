@@ -19,6 +19,7 @@ import numpy as np
 from PIL import Image
 
 from . import device, follow, loops, masks, media, motion, paint, quality, tracker
+from .background import signature
 from .export import export
 from .media import Cancelled, EngineError
 from .models import FINAL, GENERAL, HUMAN, Model
@@ -1007,14 +1008,23 @@ class Engine:
         warnings = [w for w in self.data["warnings"] if w != "no_good_loop"]
         if cfg.mode == "loop" and not ranked:
             warnings.append("no_good_loop")
-        export_sig = key(
+        base = key(
             [paint_sig, cfg.mode, choice, cfg.mobile_scale, cfg.webp_quality]
             + ([cfg.hold] if cfg.hold > 1 else [])
         )
+        bg = signature(self.root, cfg)
+        export_sig = key([base, bg, cfg.shadow]) if bg else base
+        previous = self.cache.get("export")
+        reuse = None
+        if previous and self.cache.get("transparent", previous) == base:
+            reuse = [item for item in self.data["exports"] if item["kind"] != "mp4"]
+        if cfg.background == "photo" and not (self.root / "backdrop.png").is_file():
+            self.cache.pop("export", None)
         if any(
             not (self.root / item["path"]).is_file() for item in self.data["exports"]
         ):
             self.cache.pop("export", None)
+            reuse = None
         if self.begin("export", export_sig):
             frames = self.data["frames"]
             with self.timed("export"):
@@ -1026,7 +1036,10 @@ class Engine:
                     (frames["width"], frames["height"]),
                     lambda i, n: self.report("export", i, n),
                     self.cancelled,
+                    bg,
+                    reuse,
                 )
+            self.cache["transparent"] = base
             self.commit(
                 "export",
                 export_sig,

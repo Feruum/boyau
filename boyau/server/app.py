@@ -244,6 +244,7 @@ def create_app(root=None, limits=None, module="boyau.engine", presets=None):
     app.state.store = store
     # A preview is heavy and outside the job queue: never more than one.
     previewing = threading.Lock()
+    photos = asyncio.Semaphore(1)
 
     def sign(value):
         return hmac.digest(app.state.key, value.encode(), hashlib.sha256).hex()
@@ -385,7 +386,12 @@ def create_app(root=None, limits=None, module="boyau.engine", presets=None):
         with store.db(True) as db:
             row = store.get(db, jid, request.state.owner)
             store.idle(row)
-            store.enqueue(db, row["id"], parse_task(api, row, obj, limits))
+            task = parse_task(api, row, obj, limits)
+            if json.loads(task)["settings"].get("background") == "photo" and not (
+                store.root / jid / "background.jpg"
+            ).is_file():
+                raise Problem("background")
+            store.enqueue(db, row["id"], task)
         return {"id": jid}
 
     @app.put("/api/jobs/{jid}/points", status_code=202)
@@ -443,6 +449,42 @@ def create_app(root=None, limits=None, module="boyau.engine", presets=None):
             store.get(db, jid, request.state.owner)
             db.execute("UPDATE jobs SET status='delete' WHERE id=?", (jid,))
         return {"deleted": True}
+
+    @app.put("/api/jobs/{jid}/background")
+    async def background(request: Request, jid: str):
+        from boyau.background import LIMIT, normalize
+        from boyau.media import EngineError
+        from boyau.storage import atomic
+
+        with store.db(True) as db:
+            row = store.get(db, jid, request.state.owner)
+            store.idle(row)
+            size = length(request, LIMIT)
+            store.reserve(db, size)
+            db.execute(
+                "UPDATE jobs SET status='editing',reserved=reserved+? WHERE id=?", (size, jid)
+            )
+        folder = store.root / row["id"]
+        raw = folder / "background.raw"
+        try:
+            await stream(request, raw, size)
+            async with photos:
+                data = await run_in_threadpool(normalize, raw)
+            raw.unlink()
+            with store.db(True) as db:
+                store.get(db, jid, request.state.owner)
+                store.reserve(db, max(0, len(data) - size))
+                atomic(folder / "background.jpg", data)
+        except EngineError:
+            raise Problem("background")
+        finally:
+            raw.unlink(missing_ok=True)
+            with store.db(True) as db:
+                db.execute(
+                    "UPDATE jobs SET status=?,reserved=? WHERE id=? AND status='editing'",
+                    (row["status"], store.size(folder), jid),
+                )
+        return {"id": jid}
 
     @app.put("/api/jobs/{jid}/mask/{subject}/{frame}", status_code=202)
     async def edit(request: Request, jid: str, subject: int, frame: int):
@@ -503,6 +545,8 @@ def create_app(root=None, limits=None, module="boyau.engine", presets=None):
                     if source.read(4) == bytes.fromhex("1a45dfa3")
                     else "video/mp4"
                 )
+        elif kind == "backdrop" and index == 0 and json.loads(row["settings"]).get("background") == "photo":
+            path = folder / "backdrop.png"
         elif kind == "export" and 0 <= index < len(state.get("exports", [])):
             path = (folder / state["exports"][index]["path"]).resolve()
             if not path.is_relative_to(folder / "export"):

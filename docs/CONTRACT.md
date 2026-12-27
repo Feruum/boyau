@@ -75,3 +75,18 @@ Effects (additive, the defaults leave the classic picture unchanged)
   It paints the frame alone, so strokes and ornament may lie slightly differently from the finished animation.
 - `hold` changes the export only: entry j of the sequence shows entry j - j % hold, with its offset. Length and fps stay.
   In the atlas JSON a drawing shown again refers to the same `rect` and `page`.
+
+## Backgrounds
+
+- `background` defaults to null. A six-digit hex colour (`"#rrggbb"`) or `"photo"` adds
+  `export/video.mp4` (kind `mp4`, H.264, yuv420p, even dimensions, faststart).
+  The MP4 uses the PNG sequence including padding, translations and holds.
+  Returning to null removes the MP4. Transparent exports are shared across backgrounds.
+- `background_paint` (boolean, default true) uses the hero's brush and dab size once
+  on the centred cover crop, with softer contrast, a slight blur and the photo's colours.
+  `shadow` (0..1, default 0) affects only the composite. These settings affect export only.
+- PUT raw JPEG, PNG or WebP bytes to `/api/jobs/{id}/background` with the session CSRF
+  token while idle (12 MiB, 40,000,000 pixels). The server or CLI applies EXIF orientation,
+  strips metadata and stores an RGB JPEG at `job_dir/background.jpg`, longest side ≤1920.
+  PUT returns 200 and does not enqueue work. Follow with POST `op: repaint` and
+  `settings.background: "photo"`. The applied crop is available at `file/backdrop/0`.

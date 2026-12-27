@@ -64,6 +64,7 @@ def test_isolation_csrf(client):
         ("post", "/cancel"),
         ("get", "/file/source/0"),
         ("put", "/mask/1/0"),
+        ("put", "/background"),
     ]:
         assert c.request(method, url + suffix).status_code == 404
     c.cookies.clear()
@@ -418,3 +419,65 @@ def test_look_one_at_a_time(client, monkeypatch):
         assert client.get(url).status_code == 200
         assert first.result().status_code == 200
     assert client.post(url + "/look", json=body).status_code == 200
+
+
+def test_background(client, app, tmp_path):
+    from io import BytesIO
+
+    from PIL import Image
+
+    url = draft(client)
+    endpoint = url + "/background"
+    assert client.post(url, json={"op": "finish", "subjects": [1]}).is_success
+    wait(client, url, "done")
+    body = {"op": "repaint", "settings": {"background": "photo", "shadow": 0.3}}
+    assert client.post(url, json=body).status_code == 400
+    assert (
+        client.put(endpoint, content=b"x", headers={"x-csrf-token": ""}).status_code
+        == 403
+    )
+    assert (
+        client.put(
+            endpoint, content=b"x", headers={"content-length": str(12 * 1024**2 + 1)}
+        ).status_code
+        == 413
+    )
+    folder = tmp_path / url.split("/")[-1]
+    path = folder / "background.jpg"
+    image = Image.new("RGB", (2400, 1200), "blue")
+    exif = Image.Exif()
+    exif[274] = 6
+    exif[270] = "private"
+    for fmt in ("WEBP", "JPEG", "PNG"):
+        data = BytesIO()
+        image.save(data, fmt, exif=exif)
+        assert client.put(endpoint, content=data.getvalue()).is_success
+        with Image.open(path) as stored:
+            assert stored.format == "JPEG" and stored.size == (960, 1920)
+            assert not stored.getexif()
+    previous = path.read_bytes()
+    pos = previous.index(b"\xff\xc0") + 5
+    huge = previous[:pos] + b"\x20\x00" * 2 + previous[pos + 4 :]
+    gif = BytesIO()
+    image.thumbnail((20, 20))
+    image.save(gif, "GIF")
+    for invalid in (huge, b"not an image", gif.getvalue(), previous[:300]):
+        assert client.put(endpoint, content=invalid).status_code == 400
+        assert path.read_bytes() == previous
+    store = app.state.store
+    with store.db() as db:
+        assert db.execute("SELECT reserved FROM jobs").fetchone()[0] == store.size(
+            folder
+        )
+    budget = store.limits
+    store.limits = replace(budget, disk=store.size(folder) + 1)
+    assert client.put(endpoint, content=previous).status_code == 507
+    store.limits = budget
+    assert client.post(url, json=body).is_success
+    assert client.put(endpoint, content=previous).status_code == 409
+    state = wait(client, url, "done")
+    assert state["settings"]["background"] == "photo"
+    exports = state["state"]["exports"]
+    i = next(i for i, f in enumerate(exports) if f["kind"] == "mp4")
+    r = client.get(url + f"/file/export/{i}", headers={"Range": "bytes=0-2"})
+    assert r.status_code == 206 and "video.mp4" in r.headers["content-disposition"]

@@ -32,6 +32,9 @@ class Settings:
     ornament: float = 0.0
     mobile_scale: float = 0.5
     webp_quality: int = 82
+    background: str | None = None
+    background_paint: bool = True
+    shadow: float = 0.0
 
     def __post_init__(self):
         for key, low, high, integer in (
@@ -45,6 +48,7 @@ class Settings:
             ("saturation", 0, 4, False),
             ("edge", 0, 4, False),
             ("texture_amount", 0, 1, False),
+            ("shadow", 0, 1, False),
             ("outline", 0, 1, False),
             ("steady", 0, 1, False),
             ("hold", 1, 3, True),
@@ -72,6 +76,13 @@ class Settings:
             raise ValueError("quality, mode or style")
         if self.brush not in BRUSHES or self.texture not in TEXTURES:
             raise ValueError("brush or texture")
+        if type(self.background_paint) is not bool:
+            raise ValueError("background_paint")
+        if self.background is not None and (
+            not isinstance(self.background, str)
+            or not re.fullmatch(r"photo|#[0-9a-fA-F]{6}", self.background)
+        ):
+            raise ValueError("background")
         p = self.palette
         if p is not None and (
             not isinstance(p, list)

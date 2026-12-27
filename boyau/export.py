@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from .background import backdrop, composite, signature
 from .media import EngineError, run
 from .storage import file, read, save
 
@@ -75,7 +76,98 @@ class Atlas:
         self.x += w + 2
 
 
-def export(root, settings, subjects, sequence, size, notify, cancel):
+def encoder(settings):
+    return [
+        "ffmpeg",
+        "-nostdin",
+        "-v",
+        "error",
+        "-filter_threads",
+        "2",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        "image2",
+        "-codec_whitelist",
+        "png",
+        "-threads",
+        "2",
+        "-framerate",
+        str(settings.fps),
+        "-i",
+        "%05d.png",
+        "-an",
+        "-threads",
+        "2",
+    ]
+
+
+def export(
+    root, settings, subjects, sequence, size, notify, cancel, sig=None, reuse=None
+):
+    # The PNG archive already includes every subject, loop translation and hold.
+    if sig is None:
+        sig = signature(root, settings)
+    first = 0 if reuse else len(sequence) + 2
+    total = first + (len(sequence) + 1 if sig else 0)
+    items = reuse or transparent(
+        root, settings, subjects, sequence, size, lambda i, n: notify(i, total), cancel
+    )
+    dest = root / "export/video.mp4"
+    if not sig:
+        dest.unlink(missing_ok=True)
+        if reuse:
+            notify(1, 1)
+        return items
+    notify(first, total)
+    archive = next(item for item in items if item["kind"] == "zip")
+    w, h = archive["width"], archive["height"]
+    w, h = w + w % 2, h + h % 2
+    base = backdrop(root, settings, (w, h), sig)
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        folder = Path(temp)
+        with ZipFile(root / archive["path"]) as frames:
+            for i in range(len(sequence)):
+                name = f"{i:05d}.png"
+                with frames.open(name) as src, Image.open(src) as frame:
+                    picture = composite(base, frame, settings.shadow)
+                    picture.save(folder / name, compress_level=1)
+                notify(first + i + 1, total)
+        run(
+            encoder(settings)
+            + [
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "18",
+                "-movflags",
+                "+faststart",
+                dest.name,
+            ],
+            folder,
+            300,
+            cancel,
+        )
+        (folder / dest.name).replace(dest)
+    notify(total, total)
+    return [
+        {
+            "name": dest.name,
+            "kind": "mp4",
+            "path": "export/video.mp4",
+            "bytes": dest.stat().st_size,
+            "width": w,
+            "height": h,
+        },
+        *items,
+    ]
+
+
+def transparent(root, settings, subjects, sequence, size, notify, cancel):
     with tempfile.TemporaryDirectory(dir=root) as temp:
         folder = Path(temp)
         dest = root / "export"
@@ -137,29 +229,7 @@ def export(root, settings, subjects, sequence, size, notify, cancel):
                 },
             )
             register(name, "json", aw, ah)
-        command = [
-            "ffmpeg",
-            "-nostdin",
-            "-v",
-            "error",
-            "-filter_threads",
-            "2",
-            "-protocol_whitelist",
-            "file",
-            "-format_whitelist",
-            "image2",
-            "-codec_whitelist",
-            "png",
-            "-threads",
-            "2",
-            "-framerate",
-            str(settings.fps),
-            "-i",
-            "%05d.png",
-            "-an",
-            "-threads",
-            "2",
-        ]
+        command = encoder(settings)
         notify(total - 2, total)
         run(
             command

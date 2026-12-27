@@ -141,7 +141,9 @@ class Engine:
             image.save(folder / f"{i:05}.png")
         (self.folder / "export").mkdir(exist_ok=True)
         exports = []
-        for name, kind in EXPORTS:
+        for name, kind in EXPORTS + (
+            (("video.mp4", "mp4"),) if self.settings.background else ()
+        ):
             data = b"<html></html>"
             if name == "desktop.json":
                 data = json.dumps(

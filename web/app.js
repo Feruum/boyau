@@ -521,7 +521,8 @@ function progress() {
 }
 function show(next, subject = job?.selected?.[0], frame = 0, selection) {
   currentView = { next, subject, frame, selection: selection ?? [...(job?.selected || [])] }
-  const ctx = { page, job, file, session, show, submit, subject, frame, handle, view: currentView }
+  const uploadPhoto = (blob) => api(url() + '/background', 'PUT', blob)
+  const ctx = { page, job, file, session, uploadPhoto, show, submit, subject, frame, handle, view: currentView }
   return { range, pick, style, result, editor, upload }[next](ctx)
 }
 async function refresh() {

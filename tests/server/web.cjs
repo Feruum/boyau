@@ -370,6 +370,74 @@ async function checkTiming(browser) {
   await page.close()
 }
 
+async function checkBackground(browser, lang) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+  page.setDefaultTimeout(4000)
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const job = {
+    id: 'test', expires: Date.now() / 1000 + 600, status: 'done', info: { duration: 8 },
+    settings: { start: 0, end: 1, fps: 10, mode: 'range' }, selected: [1],
+    state: { frames: { count: 5, width: 160, height: 90, fps: 10 },
+      subjects: [{ id: 1, color: '#ff2244' }], checks: [], loops: [], exports: [{ name: 'frames.zip', bytes: 10 }] },
+  }
+  let uploaded, submitted
+  await page.route('**/*', (route) => {
+    const req = route.request(), url = new URL(req.url()).pathname
+    if (url === '/api/session') return route.fulfill({ json: { presets: {}, csrf: 'token' } })
+    if (url.endsWith('/background')) {
+      assert.equal(req.method(), 'PUT')
+      assert.equal(req.headers()['x-csrf-token'], 'token')
+      uploaded = req.postDataBuffer()
+      return route.fulfill({ json: { id: job.id } })
+    }
+    if (req.method() === 'POST') {
+      submitted = req.postDataJSON()
+      Object.assign(job.settings, submitted.settings)
+      job.state.exports.length = 1
+      if (job.settings.background) job.state.exports.push({ name: 'video.mp4', bytes: 50 })
+      return route.fulfill({ json: { id: job.id } })
+    }
+    if (url === '/api/jobs/test') return route.fulfill({ json: job })
+    if (url.includes('/file/')) return route.fulfill({ contentType: 'image/webp', body: green })
+    return route.fulfill({ path: path.join(__dirname, '../../web', url === '/' ? 'index.html' : url) })
+  })
+  await page.addInitScript((lang) => { localStorage.lang = lang; localStorage.job = 'test' }, lang)
+  await page.goto('http://boyau.test/')
+  const apply = async () => {
+    await Promise.all([page.waitForResponse((r) => r.url().endsWith('/jobs/test') &&
+      r.request().method() === 'GET'), page.click('#applyBg')])
+    await page.waitForSelector('#applyBg:enabled')
+    assert.equal(submitted.op, 'repaint')
+  }
+  assert.equal(await page.textContent('#scene h2'), lang === 'ru' ? 'Фон' : 'Ая')
+  await page.selectOption('#bg', 'custom')
+  await page.fill('#custom', '#123456')
+  await page.press('#shadow', 'End')
+  await apply()
+  assert.deepEqual(submitted.settings, { background: '#123456', background_paint: true, shadow: 1 })
+  assert.equal(await page.locator('#surface').evaluate((el) => el.style.backgroundColor), 'rgb(18, 52, 86)')
+  assert.match(await page.locator('.links a').first().textContent(), /video.mp4/)
+  await page.selectOption('#bg', 'photo')
+  assert.ok(await page.isDisabled('#applyBg'))
+  const [picker] = await Promise.all([page.waitForEvent('filechooser'), page.click('#choosePhoto')])
+  await picker.setFiles({ name: 'land.webp', mimeType: 'image/webp', buffer: green })
+  if (process.env.SCREENSHOTS)
+    await page.locator('#viewer').screenshot({ path: path.join(process.env.SCREENSHOTS, lang + '-background.png') })
+  await page.uncheck('#paintPhoto')
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
+  await apply()
+  assert.deepEqual(uploaded, green)
+  assert.deepEqual(submitted.settings, { background: 'photo', background_paint: false, shadow: 1 })
+  assert.match(await page.locator('#surface').evaluate((el) => el.style.backgroundImage), /backdrop/)
+  await page.selectOption('#bg', 'grid')
+  await apply()
+  assert.equal(submitted.settings.background, null)
+  assert.equal(await page.locator('.links a').count(), 1)
+  assert.deepEqual(errors, [])
+  await page.close()
+}
+
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, args: ['--disable-gpu'] })
   try {
@@ -379,6 +447,7 @@ async function run() {
       for (const width of [390, 1280]) await checkStyle(browser, lang, width)
     await check(browser, 'ru', false, true, true, 1280)
     for (const lang of ['ru', 'kk']) {
+      await checkBackground(browser, lang)
       await check(browser, lang, false, false)
       await check(browser, lang, false, true)
       await check(browser, lang, true, true)
