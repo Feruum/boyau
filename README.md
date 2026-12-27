@@ -6,41 +6,43 @@
 </p>
 
 <p align="center">
-  <b>Видео на входе, рисованная анимация на выходе.</b><br>
-  Движок вырезает героя из видео и рисует каждый кадр мазками. Фон прозрачный.
+  <b>Video in, painted animation out.</b><br>
+  Boyau cuts the hero out of a video and paints every frame in brush strokes, on a transparent background.
 </p>
 
-<p align="center"><a href="README.en.md">English</a> · <a href="docs/GUIDE.md">Подробный гид</a></p>
+<p align="center"><a href="README.ru.md">Русский</a> · <a href="docs/GUIDE.md">Full guide (in Russian)</a></p>
 
 <p align="center">
-  <a href="media/qara-zhorga.mp4"><img src="media/qara-zhorga.webp" alt="Танец қара жорға: видео и рисунок" width="49%"></a>
-  <a href="media/saigak.mp4"><img src="media/saigak.webp" alt="Стадо, собранное из одного сайгака" width="49%"></a>
-  <a href="media/bars.mp4"><img src="media/bars.webp" alt="Снежный барс на разных фонах" width="49%"></a>
-  <a href="media/boy.mp4"><img src="media/boy.webp" alt="Бой в разных стилях" width="49%"></a>
+  <a href="media/qara-zhorga.mp4"><img src="media/qara-zhorga.webp" alt="Three dancers in a Qara Zhorga dance, filmed and painted" width="49%"></a>
+  <a href="media/saiga.mp4"><img src="media/saiga.webp" alt="A herd made from one saiga" width="49%"></a>
+  <a href="media/leopard.mp4"><img src="media/leopard.webp" alt="A snow leopard walking through different places" width="49%"></a>
+  <a href="media/fight.mp4"><img src="media/fight.webp" alt="A fight painted in different styles" width="49%"></a>
 </p>
 
-<p align="center">Все герои в этих роликах вырезаны и нарисованы Boyau. Нажмите на картинку, чтобы открыть ролик со звуком.<br>
-  Вертикальные версии: <a href="media/qara-zhorga-9x16.mp4">қара жорға</a>, <a href="media/saigak-9x16.mp4">сайгак</a>, <a href="media/bars-9x16.mp4">барс</a>, <a href="media/boy-9x16.mp4">бой</a>.</p>
+<p align="center">Boyau cut out and painted every hero in these films. Click a picture to open the film with sound.<br>
+  Vertical versions: <a href="media/qara-zhorga-9x16.mp4">Qara Zhorga</a>, <a href="media/saiga-9x16.mp4">saiga</a>, <a href="media/leopard-9x16.mp4">leopard</a>, <a href="media/fight-9x16.mp4">fight</a>.</p>
 
-## Что умеет
+## What it does
 
-- **Находит героя сам.** Можно выбрать одного или нескольких, у каждого будет свой слой.
-- **Рисует в пяти стилях:** Степь, Золото, Ночь, Тушь, Плакат. Палитру и размер мазка можно менять.
-- **Меняет кисть и материал:** мазки по форме, отдельные мазки, акварель, бумага, холст, войлок, контур тушью и орнамент қошқар мүйіз.
-- **Двигается как ручная анимация:** рисунок на двойки и на тройки, живая линия.
-- **Ищет цикл** в повторяющемся движении, чтобы анимация шла по кругу.
-- **Проверяет себя.** Подозрительные кадры отмечает, их можно поправить кликом или кистью.
-- **Отдаёт готовые файлы:** прозрачный WebM, анимированный WebP, PNG по кадрам, атласы для сайта и HTML-плеер.
+- **Finds the hero by itself.** Pick one or several, each gets its own layer.
+- **Paints in five styles:** Steppe, Gold, Night, Ink and Poster. You can change the palette and the brush size.
+- **Changes the brush and the material:** strokes that follow the form, separate strokes, watercolour, paper, canvas, felt, an ink outline and the Kazakh ram's horn ornament.
+- **Moves like hand-drawn animation:** on twos or threes, with a living line.
+- **Finds a loop** in repeating motion, so the animation can run forever.
+- **Checks itself.** It flags doubtful frames, and you fix them with a click or a brush.
+- **Puts the hero in a scene:** a colour or your own photo behind it, a shadow, a herd of up to twelve copies.
+- **Makes a clip** for TikTok and Reels: 9:16, 1:1 or 16:9, with repeats and sound.
+- **Exports** MP4 with a background, transparent WebM, animated WebP, PNG frames, sprite atlases and an HTML player.
 
-## Где тут ИИ
+## Where the AI is
 
-Нейросети только находят героя и вырезают его по контуру: SAM 2.1 и BiRefNet. Рисуют обычные алгоритмы: фильтр Кувахары, мазки по Герцману и палитра. Поэтому движения и лица остаются из вашего видео, движок ничего не придумывает.
+Neural networks only find the hero and cut it out: SAM 2.1 and BiRefNet. Plain algorithms do the painting: Kuwahara filters, Hertzmann-style strokes and a colour palette. The motion and the faces come from your video, nothing is generated.
 
-Всё считается на вашем компьютере, видео никуда не отправляется.
+Everything runs on your own computer. Your video is not sent anywhere.
 
-## Запуск
+## Run it
 
-Нужны Linux, Python 3.12 и ffmpeg.
+You need Linux, Python 3.12 and ffmpeg.
 
 ```sh
 git clone https://github.com/Feruum/boyau
@@ -52,38 +54,44 @@ python scripts/download_models.py
 python -m boyau.server
 ```
 
-Откройте [127.0.0.1:8300](http://127.0.0.1:8300/). Интерфейс на русском и казахском.
+Open [127.0.0.1:8300](http://127.0.0.1:8300/). The interface is in Russian and Kazakh.
 
-![Интерфейс Boyau](media/interface.png)
+![The Boyau interface](media/interface.png)
 
-С видеокартой NVIDIA получается быстрее и точнее: 66 кадров Full HD заняли 2 минуты 41 секунду на ноутбуке с RTX 4060. Как подключить видеокарту и точное отслеживание, написано в [docs/LICENSES.md](docs/LICENSES.md#runtime-selection-and-installation).
+An NVIDIA card makes it faster and more precise: 66 Full HD frames took 2 minutes 41 seconds on a laptop with an RTX 4060. See [docs/LICENSES.md](docs/LICENSES.md#runtime-selection-and-installation) for how to set up the card and the video tracker.
 
-### Из командной строки
+### From the command line
 
 ```sh
 boyau run video.mp4 --start 1 --end 4 --quality final --mode loop --style steppe --look --out result
 ```
 
-## Как устроено
+A vertical clip on your own background, with the original sound:
 
-```text
-видео → кадры → герой → точная маска → проверка → цикл → мазки → файлы
+```sh
+boyau run video.mp4 --background steppe.jpg --aspect 9:16 --repeat 5 --sound source --out result
 ```
 
-| Папка | Что внутри |
+## How it works
+
+```text
+video → frames → hero → precise mask → checks → loop → paint → files
+```
+
+| Folder | What is inside |
 |---|---|
-| `boyau/` | движок и командная строка |
-| `boyau/server/` | сервис: очередь, лимиты, API |
-| `web/` | интерфейс без сборки |
-| `tests/` | тесты движка и сервера |
-| `docs/` | [гид](docs/GUIDE.md), [контракт движка](docs/CONTRACT.md), [лицензии](docs/LICENSES.md) |
+| `boyau/` | the engine and the command line |
+| `boyau/server/` | the service: queue, limits, API |
+| `web/` | the interface, no build step |
+| `tests/` | engine and server tests |
+| `docs/` | [guide](docs/GUIDE.md) (Russian), [engine contract](docs/CONTRACT.md), [licenses](docs/LICENSES.md) |
 
-## Про ролики
+## About the films
 
-Монтаж, смена фонов и стадо из одного сайгака собраны отдельным скриптом поверх файлов движка. В самом сервисе этих функций пока нет.
+The engine cut out and painted the heroes. A separate script did the editing, the transitions and the titles on top of its files. Custom backgrounds, the herd and the vertical format are also in the service.
 
-Исходные видео и музыка принадлежат их авторам и показаны как пример работы. Источники и авторы фотографий перечислены в [media/CREDITS.md](media/CREDITS.md).
+The source footage and music belong to their owners and are shown as examples. Sources and photo authors are listed in [media/CREDITS.md](media/CREDITS.md).
 
-## Лицензия
+## License
 
-Код под [MIT](LICENSE): можно использовать, менять и продавать, сохранив файл лицензии. На ролики в `media/` она не распространяется. У моделей, библиотек и шрифта свои лицензии, они собраны в [docs/LICENSES.md](docs/LICENSES.md).
+The code is under [MIT](LICENSE): use it, change it, sell it, just keep the license file. The films in `media/` are not covered. The models, libraries and font have their own licenses, listed in [docs/LICENSES.md](docs/LICENSES.md).

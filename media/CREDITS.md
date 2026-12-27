@@ -1,26 +1,26 @@
-# Источники роликов
+# Film credits
 
-Ролики показывают работу движка. Исходные видео и музыка принадлежат их авторам, лицензия на код на них не распространяется. Если вы автор и хотите убрать материал, напишите в Issues.
+The films show what the engine does. The source footage and music belong to their owners, and the code license does not cover them. If you own something here and want it removed, please open an issue.
 
-| Ролик | Видео | Музыка |
+| Film | Footage | Music |
 |---|---|---|
-| Барс | Nat Geo, [Snow Leopards 101](https://www.youtube.com/watch?v=JTlveCrymV8) | «Barajatr», dudeontheguitar, dododowson |
-| Қара жорға | RaiM & Artur, [«Кара жорга»](https://www.youtube.com/watch?v=gC0ejj3FUEk) | она же |
-| Сайгак | ZDF, Terra X | dudeontheguitar |
-| Бой | автор съёмки не установлен | «Barajatr», dudeontheguitar, dododowson |
+| Leopard | Nat Geo, [Snow Leopards 101](https://www.youtube.com/watch?v=JTlveCrymV8) | "Barajatr", dudeontheguitar, dododowson |
+| Qara Zhorga | RaiM & Artur, ["Кара жорга"](https://www.youtube.com/watch?v=gC0ejj3FUEk) | the same song |
+| Saiga | ZDF, Terra X | dudeontheguitar |
+| Fight | author not found | "Barajatr", dudeontheguitar, dododowson |
 
-Звуки в ролике про барса: Pixabay.
+Sound effects in the leopard film: Pixabay.
 
-## Фотографии фонов
+## Background photos
 
-Все с Wikimedia Commons, перерисованы мазками.
+All from Wikimedia Commons, repainted in brush strokes.
 
-| Фон | Автор | Лицензия |
+| Background | Author | License |
 |---|---|---|
-| Баянкол | On The Hidden Mountain | CC0 |
-| Кольсай | Ddchokamanov | CC BY-SA 4.0 |
-| Астана | Alex J. Butler | CC BY 2.0 |
-| Хан-Тенгри | Vit Orava | CC BY-SA 4.0 |
-| Едрей, Гроза | Astrobond | CC BY-SA 4.0 |
-| Чарын | Adam Harangozó | CC BY-SA 4.0 |
-| Степь | Сергей М., Panoramio | CC BY 3.0 |
+| Bayankol | On The Hidden Mountain | CC0 |
+| Kolsai | Ddchokamanov | CC BY-SA 4.0 |
+| Astana | Alex J. Butler | CC BY 2.0 |
+| Khan Tengri | Vit Orava | CC BY-SA 4.0 |
+| Edrey, Storm | Astrobond | CC BY-SA 4.0 |
+| Charyn | Adam Harangozó | CC BY-SA 4.0 |
+| Steppe | Сергей М., Panoramio | CC BY 3.0 |
