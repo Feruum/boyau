@@ -10,9 +10,10 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from . import herd
 from .background import backdrop, composite, signature
 from .media import EngineError, run
-from .storage import file, read, save
+from .storage import file, load, read, save
 
 
 class Atlas:
@@ -124,13 +125,19 @@ def export(
     w, h = archive["width"], archive["height"]
     w, h = w + w % 2, h + h % 2
     base = backdrop(root, settings, (w, h), sig)
+    shadows = None
+    if settings.herd > 1 and settings.shadow:
+        copies = load(root / "export/desktop.json")["copies"]
+        shadows = herd.layers(root, subjects, sequence, size, copies, settings.hold)
     with tempfile.TemporaryDirectory(dir=root) as temp:
         folder = Path(temp)
         with ZipFile(root / archive["path"]) as frames:
             for i in range(len(sequence)):
                 name = f"{i:05d}.png"
                 with frames.open(name) as src, Image.open(src) as frame:
-                    picture = composite(base, frame, settings.shadow)
+                    picture = composite(
+                        base, frame, settings.shadow, shadows(i) if shadows else None
+                    )
                     picture.save(folder / name, compress_level=1)
                 notify(first + i + 1, total)
         run(
@@ -194,18 +201,38 @@ def transparent(root, settings, subjects, sequence, size, notify, cancel):
         py = max(abs(y) for _, _, y in sequence)
         w, h = size[0] + 2 * px, size[1] + 2 * py
         total = len(sequence) + 2
-        with ZipFile(folder / "frames.zip", "w") as archive:
-            for j, (i, x, y) in enumerate(sequence):
-                notify(j, total)
-                canvas = Image.new("RGBA", (w, h))
-                offset = x + px, y + py
-                for sid in subjects:
-                    bgra = read(file(root, "painted", i, sid))
-                    for atlas in atlases:
-                        atlas.add(j, sid, bgra, offset, i)
+
+        def unit(j, canvas=None):
+            i, x, y = sequence[j]
+            offset = x + px, y + py
+            for sid in subjects:
+                bgra = read(file(root, "painted", i, sid))
+                for atlas in atlases:
+                    atlas.add(j, sid, bgra, offset, i)
+                if canvas is not None:
                     canvas.alpha_composite(
                         Image.fromarray(cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGBA)), offset
                     )
+
+        copies = None
+        if settings.herd > 1:
+            # All translated poses contribute to one stable ground and canvas.
+            for j in range(len(sequence)):
+                notify(0, total)
+                unit(j)
+            (w, h), copies = herd.layout(
+                settings, atlases[0].entries, (w, h), len(sequence)
+            )
+            layers = herd.layers(root, subjects, sequence, size, copies, settings.hold)
+        with ZipFile(folder / "frames.zip", "w") as archive:
+            for j in range(len(sequence)):
+                notify(j, total)
+                canvas = Image.new("RGBA", (w, h))
+                if copies:
+                    for sprite, pos in layers(j):
+                        canvas.alpha_composite(sprite, pos)
+                else:
+                    unit(j, canvas)
                 path = folder / f"{j:05d}.png"
                 canvas.save(path, compress_level=2)
                 archive.write(path, path.name)
@@ -216,18 +243,22 @@ def transparent(root, settings, subjects, sequence, size, notify, cancel):
                 register(page["name"], "atlas", page["width"], page["height"])
             name = atlas.name + ".json"
             aw, ah = [math.ceil(v * atlas.scale) for v in (w, h)]
-            save(
-                folder / name,
-                {
-                    "fps": settings.fps,
-                    "width": aw,
-                    "height": ah,
-                    "scale": atlas.scale,
-                    "frames": [i for i, _, _ in sequence],
-                    "pages": atlas.pages,
-                    "sprites": atlas.entries,
-                },
-            )
+            meta = {
+                "fps": settings.fps,
+                "width": aw,
+                "height": ah,
+                "scale": atlas.scale,
+                "frames": [i for i, _, _ in sequence],
+                "pages": atlas.pages,
+                "sprites": atlas.entries,
+            }
+            if copies:
+                meta["hold"] = settings.hold
+                meta["copies"] = [
+                    c | {"offset": [v * atlas.scale for v in c["offset"]]}
+                    for c in copies
+                ]
+            save(folder / name, meta)
             register(name, "json", aw, ah)
         command = encoder(settings)
         notify(total - 2, total)

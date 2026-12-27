@@ -90,3 +90,13 @@ Effects (additive, the defaults leave the classic picture unchanged)
   strips metadata and stores an RGB JPEG at `job_dir/background.jpg`, longest side ≤1920.
   PUT returns 200 and does not enqueue work. Follow with POST `op: repaint` and
   `settings.background: "photo"`. The applied crop is available at `file/backdrop/0`.
+
+Herd (additive, the default 1 leaves every export unchanged)
+
+- Settings: `herd` (1..12 copies) and `herd_spread` (0..1). They rerun the export only.
+- frames.zip, animation.webm, preview.webp, demo.html and video.mp4 show the whole group on a larger canvas.
+- Atlases keep single sprites. Their JSON gains `hold` and `copies`: [{offset:[x,y], scale, phase, order, fade}], drawn in
+  list order, far to near. To rebuild frame j, take for each copy the sprites of entry (j - j % hold + phase) modulo the
+  number of entries rounded up to a multiple of `hold`. A sprite goes to offset + sprite.offset * scale, resized by
+  scale, its colours moved toward white by fade.
+- `GET /api/jobs/{id}/file/playback/{index}`: the exported WebM or MP4 with a video content type, for the page player.

@@ -547,11 +547,16 @@ def create_app(root=None, limits=None, module="boyau.engine", presets=None):
                 )
         elif kind == "backdrop" and index == 0 and json.loads(row["settings"]).get("background") == "photo":
             path = folder / "backdrop.png"
-        elif kind == "export" and 0 <= index < len(state.get("exports", [])):
+        elif kind in ("export", "playback") and 0 <= index < len(state.get("exports", [])):
             path = (folder / state["exports"][index]["path"]).resolve()
             if not path.is_relative_to(folder / "export"):
                 raise Problem("missing", 404)
-            name, media = path.name, "application/octet-stream"
+            if kind == "playback":
+                media = {"video.mp4": "video/mp4", "animation.webm": "video/webm"}.get(path.name)
+                if not media:
+                    raise Problem("missing", 404)
+            else:
+                name, media = path.name, "application/octet-stream"
         elif 0 <= index < state.get("frames", {}).get("count", 0):
             if kind in ("frames", "preview"):
                 path = folder / kind / f"{index:05}.jpg"

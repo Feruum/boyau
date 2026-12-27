@@ -96,11 +96,10 @@ def backdrop(root, cfg, size, sig):
     return picture
 
 
-def composite(base, frame, shadow):
-    picture = base.copy()
-    alpha = frame.getchannel("A")
-    box = alpha.getbbox() if shadow else None
-    if box and box[3] < frame.height:
+def cast(picture, alpha, shadow, offset=None):
+    box = alpha.getbbox()
+    if box and (offset or box[3] < alpha.height):
+        offset = offset or (0, 0)
         # Only the lowest part of the silhouette casts a soft, short shadow.
         x, y, right, bottom = box
         depth = max(2, (bottom - y) // 10)
@@ -110,6 +109,20 @@ def composite(base, frame, shadow):
         mask = np.pad(np.asarray(strip), pad)
         mask = cv2.GaussianBlur(mask, (0, 0), depth / 3, sigmaY=depth / 10)
         shade = Image.fromarray(np.uint8(mask * (0.55 * shadow)))
-        picture.paste(0, (x - pad, bottom - pad - strip.height // 2), shade)
+        picture.paste(
+            0,
+            (offset[0] + x - pad, offset[1] + bottom - pad - strip.height // 2),
+            shade,
+        )
+
+
+def composite(base, frame, shadow, layers=None):
+    picture = base.copy()
+    alpha = frame.getchannel("A")
+    if shadow and layers is not None:
+        for sprite, pos in layers:
+            cast(picture, sprite.getchannel("A"), shadow, pos)
+    elif shadow:
+        cast(picture, alpha, shadow)
     picture.paste(frame, mask=alpha)
     return picture

@@ -35,6 +35,8 @@ class Settings:
     background: str | None = None
     background_paint: bool = True
     shadow: float = 0.0
+    herd: int = 1
+    herd_spread: float = 0.5
 
     def __post_init__(self):
         for key, low, high, integer in (
@@ -49,6 +51,8 @@ class Settings:
             ("edge", 0, 4, False),
             ("texture_amount", 0, 1, False),
             ("shadow", 0, 1, False),
+            ("herd", 1, 12, True),
+            ("herd_spread", 0, 1, False),
             ("outline", 0, 1, False),
             ("steady", 0, 1, False),
             ("hold", 1, 3, True),

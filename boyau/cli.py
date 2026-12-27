@@ -56,9 +56,10 @@ def main(argv=None):
         "boil",
         "ornament",
         "shadow",
+        "herd-spread",
     ):
         run.add_argument("--" + name, type=float)
-    for name in ("max-side", "loop-choice", "dab", "webp-quality", "hold"):
+    for name in ("max-side", "loop-choice", "dab", "webp-quality", "hold", "herd"):
         run.add_argument("--" + name, type=int)
     args = parser.parse_args(argv)
     photo = None

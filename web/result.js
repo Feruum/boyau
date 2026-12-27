@@ -172,6 +172,7 @@ export function result({
 }) {
   const { exports: files, frames, loops, checks } = job.state
   const { selected } = job
+  const group = job.settings.herd > 1
   const flagged = checks.filter((v) => v.flagged)
   const choice = job.settings.loop_choice,
     mode = job.settings.mode
@@ -201,17 +202,18 @@ export function result({
         </div>
         <div class="stack" id="viewer">
         <div class="stage checker" id="background">
-          <div id="surface">
+          ${group ? '<video id="herdVideo" muted playsinline loop controls></video>' : ''}
+          <div id="surface" ${group ? 'hidden' : ''}>
             <canvas id="after"></canvas><canvas id="compare"></canvas><i id="divider"></i>
           </div>
         </div>
-        <div class="player">
+        <div class="player" ${group ? "hidden" : ""}>
           ${button('toggle', t('Пуск', 'Ойнату'))}
           <input id="seek" aria-label="${t('Позиция', 'Орны')}" type="range" min="0" max="${order.length - 1}" value="0">
           <output id="num"></output>
           <select id="speed" aria-label="${t('Скорость', 'Жылдамдық')}">${options({ '.25': '0.25×', '.5': '0.5×', 1: '1×', 1.5: '1.5×', 2: '2×' }, 1)}</select>
         </div>
-        <label><span class="between">${t('До', 'Дейін')}<span>${t('Сравнить', 'Салыстыру')}</span>${t('После', 'Кейін')}</span>
+        <label ${group ? "hidden" : ""}><span class="between">${t('До', 'Дейін')}<span>${t('Сравнить', 'Салыстыру')}</span>${t('После', 'Кейін')}</span>
           <input id="split" type="range" min="0" max="100" value="100" aria-label="${t('Сравнение', 'Салыстыру')}"></label>
         ${button('restyle', t('Изменить стиль', 'Мәнерді өзгерту'))}
         <section class="stack" id="scene">
@@ -230,7 +232,10 @@ export function result({
             <label class="row"><input type="checkbox" id="paintPhoto">${t('Нарисовать фото кистью', 'Фотоны қылқаламмен салу')}</label>
           </div>
           <div id="shading">${slide('shadow', t('Тень', 'Көлеңке'), 0, 1, 0.05, job.settings.shadow ?? 0)}</div>
-          ${button('applyBg', t('Применить фон', 'Аяны қолдану'))}
+          <h2>${t('Стадо', 'Табын')}</h2>
+          ${slide('herd', t('Число героев', 'Кейіпкерлер саны'), 1, 12, 1, job.settings.herd ?? 1)}
+          ${slide('herd_spread', t('Расстояние', 'Арақашықтық'), 0, 1, 0.01, job.settings.herd_spread ?? 0.5)}
+          ${button('applyBg', t('Применить фон и стадо', 'Ая мен табынды қолдану'))}
         </section>
         </div>
       </div>
@@ -261,7 +266,10 @@ export function result({
     toggle = $('toggle')
   const bg = $('bg'), custom = $('custom'), photo = $('photo'),
     shadow = $('shadow'), apply = $('applyBg'), surface = $('surface')
+  const video = $('herdVideo')
   const saved = job.settings.background
+  for (const id of ['herd', 'herd_spread'])
+    $(id).oninput = () => ($(id + 'Out').value = $(id).value)
   bg.value = saved === 'photo' ? 'photo' : saved ? 'custom' : 'grid'
   if (bg.value === 'custom') custom.value = saved
   $('paintPhoto').checked = job.settings.background_paint ?? true
@@ -301,7 +309,8 @@ export function result({
   }
   apply.onclick = async () => {
     const background = bg.value === 'custom' ? custom.value : bg.value === 'photo' ? 'photo' : null
-    const settings = { background, background_paint: $('paintPhoto').checked, shadow: +shadow.value }
+    const settings = { background, background_paint: $('paintPhoto').checked, shadow: +shadow.value,
+      herd: +$('herd').value, herd_spread: +$('herd_spread').value }
     pause()
     apply.disabled = true
     try {
@@ -341,6 +350,7 @@ export function result({
     return images.get(src)
   }
   function pause() {
+    video?.pause()
     playing = false
     toggle.textContent = t('Пуск', 'Ойнату')
     clearTimeout(timer)
@@ -369,6 +379,7 @@ export function result({
     ctx.restore()
   }
   async function draw() {
+    if (video) return
     const v = ++version,
       at = held(index),
       i = order[index],
@@ -425,6 +436,16 @@ export function result({
       )
   }
   async function init() {
+    if (video) {
+      const movie = files.findIndex((f) => f.name === (saved ? 'video.mp4' : 'animation.webm'))
+      video.autoplay = playing
+      video.ontimeupdate = () => {
+        index = Math.min(order.length - 1, Math.floor(video.currentTime * frames.fps))
+      }
+      video.src = file('playback', movie)
+      signal.addEventListener('abort', () => video.pause())
+      return
+    }
     const info = files.findIndex((f) => f.name === 'desktop.json')
     if (cycle && info >= 0)
       metadata = await (await fetch(file('export', info))).json()

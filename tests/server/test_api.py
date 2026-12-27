@@ -481,3 +481,28 @@ def test_background(client, app, tmp_path):
     i = next(i for i, f in enumerate(exports) if f["kind"] == "mp4")
     r = client.get(url + f"/file/export/{i}", headers={"Range": "bytes=0-2"})
     assert r.status_code == 206 and "video.mp4" in r.headers["content-disposition"]
+
+
+def test_herd(client, app):
+    url = draft(client)
+    assert client.post(url, json={"op": "finish", "subjects": [1]}).is_success
+    job = wait(client, url, "done")
+    assert job["settings"]["herd"] == 1
+    for patch in ({"herd": 13}, {"herd": True}, {"herd_spread": -0.1}):
+        assert client.post(url, json={"op": "repaint", "settings": patch}).status_code == 400
+    task = {"op": "repaint", "settings": {"herd": 12, "herd_spread": 0, "background": "#123456"}}
+    assert client.post(url, json=task).is_success
+    result = wait(client, url, "done")
+    assert task["settings"].items() <= result["settings"].items()
+    for i, item in enumerate(result["state"]["exports"]):
+        r = client.get(url + f"/file/playback/{i}", headers={"Range": "bytes=0-2"})
+        if item["kind"] in ("mp4", "webm"):
+            assert r.status_code == 206
+            assert r.headers["content-type"] == "video/" + item["kind"]
+        else:
+            assert r.status_code == 404
+    space = app.state.store.workspace
+    def needed(settings):
+        return space(task | {"subjects": [1], "settings": settings}, job["state"], job["info"])
+
+    assert needed(result["settings"]) > needed(job["settings"] | {"background": "#123456"})

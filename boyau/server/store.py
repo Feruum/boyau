@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from ..herd import bounds
+
 
 @dataclass(frozen=True)
 class Limits:
@@ -151,7 +153,18 @@ class Store:
         frames = state["frames"]
         # Temporary composited RGB sequence, including the ping-pong return.
         extra = 0
-        if task.get("settings", {}).get("background"):
+        cfg = task.get("settings", {})
+        if cfg.get("herd", 1) > 1:
+            # Reserve both the RGBA sequence and ZIP, plus RGB staging.
+            mode = cfg.get("mode", "loop")
+            count = frames["count"] * (2 if mode == "pingpong" else 1)
+            # Before tracking, allow a full frame of drift across a loop.
+            pad = 2 if mode == "loop" else 1
+            size = frames["width"] * pad, frames["height"] * pad
+            w, h, *_ = bounds(cfg["herd"], cfg.get("herd_spread", .5), size, *size)
+            pixels = min(4096, math.ceil(w) + 10) * min(4096, math.ceil(h) + 10)
+            extra = pixels * (count * (12 if cfg.get("background") else 8) + 4)
+        elif cfg.get("background"):
             extra = frames["width"] * frames["height"] * (8 * frames["count"] + 4)
         # Masks, RGBA frames and temporary exports, per selected subject.
         return (

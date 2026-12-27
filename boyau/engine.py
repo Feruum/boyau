@@ -8,6 +8,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from functools import partial, wraps
 from io import BytesIO
 from itertools import islice
@@ -1011,6 +1012,7 @@ class Engine:
         base = key(
             [paint_sig, cfg.mode, choice, cfg.mobile_scale, cfg.webp_quality]
             + ([cfg.hold] if cfg.hold > 1 else [])
+            + (["herd", cfg.herd, cfg.herd_spread] if cfg.herd > 1 else [])
         )
         bg = signature(self.root, cfg)
         export_sig = key([base, bg, cfg.shadow]) if bg else base
@@ -1030,7 +1032,7 @@ class Engine:
             with self.timed("export"):
                 items = export(
                     self.root,
-                    cfg,
+                    replace(cfg, mode="range") if cfg.mode == "loop" and not ranked else cfg,
                     ids,
                     sequence,
                     (frames["width"], frames["height"]),
